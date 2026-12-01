@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Test & Clippy (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86_64
+            os: ubuntu-22.04
+          - name: Windows x86_64
+            os: windows-2025
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install Rust stable
+        shell: bash
+        run: |
+          rustup update stable
+          rustup default stable
+          rustup component add clippy
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential pkg-config cmake clang libssl-dev \
+            libfontconfig1-dev libfreetype6-dev \
+            libx11-dev libxcb1-dev libxrandr-dev libxi-dev \
+            libxcursor-dev libxdamage-dev libxfixes-dev libxrender-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libgl1-mesa-dev libvulkan-dev
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+
+      # Advisory and bin-only until pre-existing lint debt is cleaned up:
+      # ~17 warnings (app_menu, switch, picgo, updater, ...) plus deny-level
+      # empty-range hits under cfg(test) and benches keep `--all-targets`
+      # failing; flip to `--locked --all-targets -- -D warnings` afterwards.
+      - name: Clippy
+        run: cargo clippy --locked
+
+      - name: Run tests
+        run: cargo test --locked
