@@ -60,6 +60,11 @@ impl VelotypeConfigDirs {
         self.root.join(".history")
     }
 
+    /// Returns the recent-folders history path.
+    pub(crate) fn folders_history_file(&self) -> PathBuf {
+        self.root.join(".folders_history")
+    }
+
     /// Returns the app's TOML preferences path.
     pub(crate) fn app_config_file(&self) -> PathBuf {
         self.root.join("config.toml")
@@ -127,6 +132,98 @@ pub(crate) fn remove_recent_file_with_dirs(
     paths.retain(|existing| !same_recent_path(existing, path));
     write_recent_files_with_dirs(&paths, dirs)?;
     Ok(paths)
+}
+
+/// Reads normalized recent-folder history from the system configuration directory.
+pub(crate) fn read_recent_folders() -> anyhow::Result<Vec<PathBuf>> {
+    read_recent_folders_with_dirs(&VelotypeConfigDirs::from_system()?)
+}
+
+/// Reads recent-folder history from the supplied directories.
+pub(crate) fn read_recent_folders_with_dirs(
+    dirs: &VelotypeConfigDirs,
+) -> anyhow::Result<Vec<PathBuf>> {
+    let path = dirs.folders_history_file();
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => {
+            return Err(err).with_context(|| format!("failed to read '{}'", path.display()));
+        }
+    };
+
+    Ok(normalize_recent_files(text.lines().map(PathBuf::from)))
+}
+
+/// Moves a folder to the front of persisted recent-folder history.
+pub(crate) fn record_recent_folder(path: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    record_recent_folder_with_dirs(path, &VelotypeConfigDirs::from_system()?)
+}
+
+/// Removes a folder from persisted recent-folder history.
+pub(crate) fn remove_recent_folder(path: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    remove_recent_folder_with_dirs(path, &VelotypeConfigDirs::from_system()?)
+}
+
+/// Records a nonblank folder path into recent-folder history.
+pub(crate) fn record_recent_folder_with_dirs(
+    path: &Path,
+    dirs: &VelotypeConfigDirs,
+) -> anyhow::Result<Vec<PathBuf>> {
+    if path.to_string_lossy().trim().is_empty() {
+        bail!("recent folder path cannot be empty");
+    }
+
+    let mut folders = read_recent_folders_with_dirs(dirs)?;
+    let path = path.to_path_buf();
+    folders.retain(|existing| !same_recent_path(existing, &path));
+    folders.insert(0, path);
+    folders.truncate(RECENT_FILES_LIMIT);
+    write_recent_folders_with_dirs(&folders, dirs)?;
+    Ok(folders)
+}
+
+/// Removes matching folder history entries using platform-specific path comparison.
+pub(crate) fn remove_recent_folder_with_dirs(
+    path: &Path,
+    dirs: &VelotypeConfigDirs,
+) -> anyhow::Result<Vec<PathBuf>> {
+    let mut folders = read_recent_folders_with_dirs(dirs)?;
+    folders.retain(|existing| !same_recent_path(existing, path));
+    write_recent_folders_with_dirs(&folders, dirs)?;
+    Ok(folders)
+}
+
+/// Writes normalized recent-folder history, deleting the file when no entries remain.
+fn write_recent_folders_with_dirs(
+    folders: &[PathBuf],
+    dirs: &VelotypeConfigDirs,
+) -> anyhow::Result<()> {
+    let folders_file = dirs.folders_history_file();
+    let normalized = normalize_recent_files(folders.iter().cloned());
+    if normalized.is_empty() {
+        match std::fs::remove_file(&folders_file) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(err)
+                    .with_context(|| format!("failed to remove '{}'", folders_file.display()));
+            }
+        }
+        return Ok(());
+    }
+
+    if let Some(parent) = folders_file.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create '{}'", parent.display()))?;
+    }
+    let mut content = String::new();
+    for path in normalized {
+        content.push_str(&path.to_string_lossy());
+        content.push('\n');
+    }
+    std::fs::write(&folders_file, content)
+        .with_context(|| format!("failed to write '{}'", folders_file.display()))
 }
 
 /// Writes normalized history, deleting the history file when no entries remain.
@@ -633,6 +730,24 @@ mod tests {
             read_recent_files_with_dirs(&dirs).unwrap(),
             vec![PathBuf::from("two.md")]
         );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn recent_folders_record_moves_duplicates_to_front() {
+        let root = std::env::temp_dir().join(format!("velotype-config-{}", uuid::Uuid::new_v4()));
+        let dirs = VelotypeConfigDirs::from_root(&root);
+        record_recent_folder_with_dirs(&PathBuf::from("vault-a"), &dirs).unwrap();
+        record_recent_folder_with_dirs(&PathBuf::from("vault-b"), &dirs).unwrap();
+        record_recent_folder_with_dirs(&PathBuf::from("vault-a"), &dirs).unwrap();
+
+        let folders = read_recent_folders_with_dirs(&dirs).unwrap();
+        assert_eq!(folders.len(), 2);
+        assert_eq!(folders[0], PathBuf::from("vault-a"));
+
+        let folders = remove_recent_folder_with_dirs(&PathBuf::from("vault-a"), &dirs).unwrap();
+        assert_eq!(folders, vec![PathBuf::from("vault-b")]);
 
         let _ = std::fs::remove_dir_all(root);
     }

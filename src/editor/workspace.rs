@@ -4,7 +4,9 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use futures::{StreamExt, channel::mpsc};
 use gpui::*;
+use notify::{RecursiveMode, Watcher as _};
 
 use super::{BlockKind, Editor};
 use crate::i18n::I18nStrings;
@@ -225,7 +227,50 @@ impl Editor {
             .file_path
             .as_ref()
             .map(|path| WorkspaceSelection::File(path.clone()));
+        self.watch_root(root.clone(), cx);
         self.request_dir_scan(root, cx);
+    }
+
+    /// Watches the workspace root recursively so external changes refresh the
+    /// tree; on failure, falls back to rescanning on document switches.
+    fn watch_root(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        let (sender, receiver) = mpsc::unbounded();
+        let watcher_result =
+            notify::recommended_watcher(move |event: Result<notify::Event, notify::Error>| {
+                let Ok(event) = event else { return };
+                for dir in affected_directories(&event.paths) {
+                    let _ = sender.unbounded_send(dir);
+                }
+            });
+        let mut watcher = match watcher_result {
+            Ok(watcher) => watcher,
+            Err(err) => {
+                eprintln!("workspace watch unavailable: {err}");
+                self.workspace.session_root = None;
+                return;
+            }
+        };
+        if let Err(err) = watcher.watch(&root, RecursiveMode::Recursive) {
+            eprintln!("workspace watch failed: {err}");
+            self.workspace.session_root = None;
+            return;
+        }
+        self.workspace.watcher = Some(watcher);
+
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let mut receiver = receiver;
+            while let Some(dir) = receiver.next().await {
+                let _ = this.update(cx, |editor, cx| {
+                    let node_id = file_node_id(&dir);
+                    if find_workspace_node_mut(editor.workspace.file_tree.as_mut(), &node_id)
+                        .is_some()
+                    {
+                        editor.request_dir_scan(dir, cx);
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     /// Rebuilds the heading outline only when serialized source changed.
@@ -303,22 +348,44 @@ impl Editor {
         }
         self.workspace.pending_scans.remove(&path);
 
-        let node_id = file_node_id(&path);
-        let Some(node) = find_workspace_node_mut(self.workspace.file_tree.as_mut(), &node_id)
-        else {
-            return;
-        };
-        if !node.unscanned {
-            return;
-        }
-        match scan.read_error {
-            Some(error) => node.scan_error = Some(error),
-            None => {
-                node.children = scan.children;
-                node.unscanned = false;
+        let mut resume_paths = Vec::new();
+        {
+            let node_id = file_node_id(&path);
+            let Some(node) = find_workspace_node_mut(self.workspace.file_tree.as_mut(), &node_id)
+            else {
+                return;
+            };
+            match scan.read_error {
+                Some(error) => node.scan_error = Some(error),
+                None => {
+                    node.children = scan.children;
+                    node.unscanned = false;
+                    for child in &node.children {
+                        if child.unscanned
+                            && matches!(child.kind, WorkspaceTreeKind::Directory(_))
+                            && self.workspace.expanded.contains(&child.id)
+                        {
+                            resume_paths.push(match &child.kind {
+                                WorkspaceTreeKind::Directory(path) => path.clone(),
+                                _ => unreachable!("directory child carries a directory path"),
+                            });
+                        }
+                    }
+                }
             }
         }
+
+        for child_path in resume_paths {
+            self.request_dir_scan(child_path, cx);
+        }
         cx.notify();
+    }
+
+    /// Pins the sticky workspace root to the given folder and refreshes the
+    /// tree (re-hooking the watcher and rescanning the first level).
+    pub(crate) fn set_session_root(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        self.workspace.session_root = Some(root);
+        self.sync_workspace_models(cx);
     }
 
     /// Selects an outline heading and moves editor focus to its source line.
@@ -872,6 +939,16 @@ fn file_node_id(path: &Path) -> String {
     format!("file:{}", path.to_string_lossy())
 }
 
+/// Returns the parent directory of each changed path, deduplicated.
+fn affected_directories(paths: &[PathBuf]) -> Vec<PathBuf> {
+    paths
+        .iter()
+        .filter_map(|path| path.parent().map(Path::to_path_buf))
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect()
+}
+
 /// Finds a file-tree node by ID, searching the root subtree.
 fn find_workspace_node_mut<'a>(
     root: Option<&'a mut WorkspaceTreeNode>,
@@ -1025,11 +1102,12 @@ fn is_closing_fence(trimmed: &str, marker: char, len: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        WorkspaceSelection, WorkspaceState, WorkspaceTreeKind, build_outline_tree,
-        prune_outline_state, scan_dir_level_with_cap, source_line_start,
+        WorkspaceSelection, WorkspaceState, WorkspaceTreeKind, affected_directories,
+        build_outline_tree, prune_outline_state, scan_dir_level_with_cap, source_line_start,
         workspace_panel_width_for_viewport,
     };
     use std::fs;
+    use std::path::PathBuf;
 
     use crate::components::{BlockKind, Editor};
     use gpui::{AppContext, TestAppContext};
@@ -1119,6 +1197,22 @@ mod tests {
     }
 
     #[test]
+    fn affected_directories_extracts_unique_parents() {
+        let paths = vec![
+            PathBuf::from("/vault/a.md"),
+            PathBuf::from("/vault/sub/b.md"),
+            PathBuf::from("/vault/sub/c.md"),
+        ];
+
+        let mut dirs = affected_directories(&paths);
+        dirs.sort();
+        assert_eq!(
+            dirs,
+            vec![PathBuf::from("/vault"), PathBuf::from("/vault/sub")]
+        );
+    }
+
+    #[test]
     fn outline_tree_skips_headings_inside_fenced_code() {
         let outline = build_outline_tree(
             "# Root\n\n```md\n# ignored\n```\n\n## Child\n\n### Grandchild\n\n# Next",
@@ -1166,6 +1260,78 @@ mod tests {
         assert_eq!(existing.selected, None);
     }
 
+<<<<<<< HEAD
+=======
+    /// Sticky root: seeded once, then kept across document switches.
+    #[gpui::test]
+    async fn workspace_root_sticks_across_document_switches(cx: &mut TestAppContext) {
+        let editor = cx.new(|cx| {
+            Editor::from_markdown(
+                cx,
+                "# A".to_string(),
+                Some(PathBuf::from("/vault/notes/a.md")),
+            )
+        });
+
+        editor.update(cx, |editor, cx| {
+            editor.workspace.is_open = true;
+            editor.sync_workspace_after_document_path_change(cx);
+            assert_eq!(
+                editor.workspace.session_root,
+                Some(PathBuf::from("/vault/notes"))
+            );
+
+            // A document outside the root keeps the sticky root and clears
+            // the selection instead of highlighting a foreign tree.
+            editor.file_path = Some(PathBuf::from("/elsewhere/b.md"));
+            editor.sync_workspace_after_document_path_change(cx);
+            assert_eq!(
+                editor.workspace.session_root,
+                Some(PathBuf::from("/vault/notes"))
+            );
+            assert_eq!(editor.workspace.selected, None);
+
+            // Unsaved documents leave the sticky root untouched.
+            editor.file_path = None;
+            editor.sync_workspace_after_document_path_change(cx);
+            assert_eq!(
+                editor.workspace.session_root,
+                Some(PathBuf::from("/vault/notes"))
+            );
+        });
+    }
+
+    /// set_session_root switches the root, re-hooks the watcher, and clears
+    /// the selection for out-of-root documents.
+    #[gpui::test]
+    async fn set_session_root_switches_root_and_rescans(cx: &mut TestAppContext) {
+        let editor = cx.new(|cx| {
+            Editor::from_markdown(
+                cx,
+                "# A".to_string(),
+                Some(PathBuf::from("/vault/notes/a.md")),
+            )
+        });
+
+        editor.update(cx, |editor, cx| {
+            editor.workspace.is_open = true;
+            editor.sync_workspace_after_document_path_change(cx);
+            assert_eq!(
+                editor.workspace.session_root,
+                Some(PathBuf::from("/vault/notes"))
+            );
+
+            editor.set_session_root(PathBuf::from("/elsewhere"), cx);
+            assert_eq!(
+                editor.workspace.session_root,
+                Some(PathBuf::from("/elsewhere"))
+            );
+            assert_eq!(editor.workspace.root, Some(PathBuf::from("/elsewhere")));
+            assert_eq!(editor.workspace.selected, None);
+        });
+    }
+
+>>>>>>> acd45a6 (fixup! feat(editor): watch workspace directory for live file tree updates)
     #[test]
     fn workspace_panel_width_uses_ratio_with_bounds() {
         assert_eq!(workspace_panel_width_for_viewport(1000.0), 240.0);
