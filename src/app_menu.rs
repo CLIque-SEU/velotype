@@ -12,13 +12,14 @@ use gpui::*;
 use crate::components::{
     AddLanguageConfig, AddThemeConfig, CheckForUpdates, CloseWindow, ExportHtml, ExportPdf,
     InstallCliTool, NewWindow, NoRecentFiles, OpenFile, OpenPreferences, OpenRecentFile,
-    QuitApplication, SaveDocument, SaveDocumentAs, SelectLanguage, SelectTheme, ShowAbout,
-    ToggleWorkspace, UninstallCliTool,
+    OpenRecentFolder, OpenWorkspaceFolder, QuitApplication, SaveDocument, SaveDocumentAs,
+    SelectLanguage, SelectTheme, ShowAbout, ToggleWorkspace, UninstallCliTool,
 };
 use crate::config::{
     apply_configured_language, apply_configured_theme, import_language_config_and_select,
-    import_theme_config_and_select, open_preferences_window, read_recent_files, record_recent_file,
-    remove_recent_file,
+    import_theme_config_and_select, open_preferences_window, read_recent_files,
+    read_recent_folders, record_recent_file, record_recent_folder, remove_recent_file,
+    remove_recent_folder,
 };
 use crate::editor::{Editor, InfoDialogKind};
 use crate::export::ExportFormat;
@@ -377,6 +378,17 @@ fn recent_files_for_menu() -> Vec<PathBuf> {
     }
 }
 
+/// Loads recent folders for menus, using an empty list if history cannot be read.
+fn recent_folders_for_menu() -> Vec<PathBuf> {
+    match read_recent_folders() {
+        Ok(folders) => folders,
+        Err(err) => {
+            eprintln!("failed to read recent folder history: {err}");
+            Vec::new()
+        }
+    }
+}
+
 /// Opens a recent document, directing errors to the currently active window.
 fn open_recent_file(cx: &mut App, path: PathBuf) {
     let error_window = cx.active_window();
@@ -416,6 +428,80 @@ fn open_recent_file_with_error_window(
             .clone();
         show_window_prompt(error_window, &title, &err.to_string(), cx);
     }
+}
+
+/// Starts folder picking with the active window as the error-prompt target.
+fn prompt_and_set_workspace_folder(cx: &mut App) {
+    let error_window = cx.active_window();
+    prompt_and_set_workspace_folder_with_error_window(cx, error_window);
+}
+
+/// Prompts for a folder and pins it as the sticky workspace root.
+fn prompt_and_set_workspace_folder_with_error_window(
+    cx: &mut App,
+    error_window: Option<AnyWindowHandle>,
+) {
+    let prompt_title = cx
+        .global::<I18nManager>()
+        .strings()
+        .menu_open_folder
+        .clone();
+    let prompt = cx.prompt_for_paths(PathPromptOptions {
+        files: false,
+        directories: true,
+        multiple: false,
+        prompt: Some(prompt_title.into()),
+    });
+
+    cx.spawn(async move |cx| match prompt.await {
+        Ok(Ok(Some(mut paths))) => {
+            let Some(folder) = paths.pop() else {
+                return;
+            };
+            cx.update(move |cx| {
+                set_workspace_folder_on_active_editor(&folder, cx);
+            });
+        }
+        Ok(Err(err)) => {
+            let detail = err.to_string();
+            cx.update(move |cx| {
+                let title = cx
+                    .global::<I18nManager>()
+                    .strings()
+                    .open_failed_title
+                    .clone();
+                show_window_prompt(error_window, &title, &detail, cx);
+            });
+        }
+        Ok(Ok(None)) | Err(_) => {}
+    })
+    .detach();
+}
+
+/// Pins a folder as the sticky workspace root on the active editor.
+fn set_workspace_folder_on_active_editor(path: &Path, cx: &mut App) {
+    let _ = with_active_editor(cx, |editor, _window, cx| {
+        editor.set_session_root(path.to_path_buf(), cx);
+    });
+    if let Err(err) = record_recent_folder(path) {
+        eprintln!("failed to update recent folder history: {err}");
+    }
+    install_menus(cx);
+    cx.refresh_windows();
+}
+
+/// Opens a recent folder as the workspace root, pruning missing entries.
+fn open_recent_folder(cx: &mut App, path: PathBuf) {
+    if !path.is_dir() {
+        if let Err(err) = remove_recent_folder(&path) {
+            eprintln!("failed to remove missing recent folder: {err}");
+        }
+        install_menus(cx);
+        cx.refresh_windows();
+        return;
+    }
+
+    set_workspace_folder_on_active_editor(&path, cx);
 }
 
 /// Identifies menu commands routed with an editor target, including guarded quit.
@@ -555,6 +641,10 @@ pub(crate) fn dispatch_menu_action(action: &dyn Action, cx: &mut App) {
         open_preferences_window(cx);
     } else if let Some(action) = action.as_any().downcast_ref::<OpenRecentFile>() {
         open_recent_file(cx, PathBuf::from(&action.path));
+    } else if action.as_any().is::<OpenWorkspaceFolder>() {
+        prompt_and_set_workspace_folder(cx);
+    } else if let Some(action) = action.as_any().downcast_ref::<OpenRecentFolder>() {
+        open_recent_folder(cx, PathBuf::from(&action.path));
     } else if action.as_any().is::<NoRecentFiles>() {
     } else if action.as_any().is::<AddLanguageConfig>() {
         prompt_and_import_language_config(cx);
@@ -654,6 +744,10 @@ pub(crate) fn dispatch_menu_action_for_editor(
         open_preferences_window(cx);
     } else if let Some(action) = action.as_any().downcast_ref::<OpenRecentFile>() {
         open_recent_file_with_error_window(cx, PathBuf::from(&action.path), current_window);
+    } else if action.as_any().is::<OpenWorkspaceFolder>() {
+        prompt_and_set_workspace_folder_with_error_window(cx, current_window);
+    } else if let Some(action) = action.as_any().downcast_ref::<OpenRecentFolder>() {
+        open_recent_folder(cx, PathBuf::from(&action.path));
     } else if action.as_any().is::<NoRecentFiles>() {
     } else if action.as_any().is::<AddLanguageConfig>() {
         prompt_and_import_language_config_with_error_window(cx, current_window);
@@ -891,10 +985,31 @@ fn build_menus(
         Menu {
             name: strings.menu_workspace.into(),
             disabled: false,
-            items: vec![MenuItem::action(
-                strings.menu_toggle_workspace.clone(),
-                ToggleWorkspace,
-            )],
+            items: {
+                let mut items = vec![MenuItem::action(
+                    strings.menu_toggle_workspace.clone(),
+                    ToggleWorkspace,
+                )];
+                items.push(MenuItem::action(
+                    strings.menu_open_folder.clone(),
+                    OpenWorkspaceFolder,
+                ));
+                let folder_items = recent_folders_for_menu()
+                    .iter()
+                    .map(|path| {
+                        let label = path.to_string_lossy().into_owned();
+                        MenuItem::action(label.clone(), OpenRecentFolder { path: label })
+                    })
+                    .collect::<Vec<_>>();
+                if !folder_items.is_empty() {
+                    items.push(MenuItem::submenu(Menu {
+                        name: strings.menu_recent_folders.clone().into(),
+                        disabled: false,
+                        items: folder_items,
+                    }));
+                }
+                items
+            },
         },
         Menu {
             name: strings.menu_help.into(),

@@ -146,6 +146,10 @@ pub struct I18nStrings {
     pub menu_uninstall_cli_tool: String,
     /// Workspace menu item for opening or closing the workspace drawer.
     pub menu_toggle_workspace: String,
+    /// Workspace menu item for choosing the sticky root via a folder picker.
+    pub menu_open_folder: String,
+    /// Submenu label listing recently pinned workspace folders.
+    pub menu_recent_folders: String,
     /// Native file-dialog prompt for opening Markdown files.
     pub open_markdown_files_prompt: String,
     /// Native file-dialog prompt for importing a language pack.
@@ -582,6 +586,10 @@ struct I18nStringsDe {
     menu_uninstall_cli_tool: Option<String>,
     /// Optional workspace drawer menu label.
     menu_toggle_workspace: Option<String>,
+    /// Optional folder-picker menu label.
+    menu_open_folder: Option<String>,
+    /// Optional recent-folders submenu label.
+    menu_recent_folders: Option<String>,
     /// Optional native Markdown file-picker prompt.
     open_markdown_files_prompt: Option<String>,
     /// Optional native language-pack picker prompt.
@@ -957,6 +965,8 @@ const I18N_STRING_KEYS: &[&str] = &[
     "menu_install_cli_tool",
     "menu_uninstall_cli_tool",
     "menu_toggle_workspace",
+    "menu_open_folder",
+    "menu_recent_folders",
     "open_markdown_files_prompt",
     "add_language_config_prompt",
     "add_theme_config_prompt",
@@ -1276,6 +1286,10 @@ impl I18nStringsDe {
             menu_toggle_workspace: self
                 .menu_toggle_workspace
                 .unwrap_or(defaults.menu_toggle_workspace),
+            menu_open_folder: self.menu_open_folder.unwrap_or(defaults.menu_open_folder),
+            menu_recent_folders: self
+                .menu_recent_folders
+                .unwrap_or(defaults.menu_recent_folders),
             open_markdown_files_prompt: self
                 .open_markdown_files_prompt
                 .unwrap_or(defaults.open_markdown_files_prompt),
@@ -1801,6 +1815,8 @@ impl I18nStrings {
             menu_install_cli_tool: "安装CLI命令".into(),
             menu_uninstall_cli_tool: "卸载CLI命令".into(),
             menu_toggle_workspace: "切换工作区".into(),
+            menu_open_folder: "打开文件夹".into(),
+            menu_recent_folders: "最近文件夹".into(),
             open_markdown_files_prompt: "打开 Markdown 文件".into(),
             add_language_config_prompt: "选择语言配置文件".into(),
             add_theme_config_prompt: "选择主题配置文件".into(),
@@ -2062,6 +2078,8 @@ impl I18nStrings {
             menu_install_cli_tool: "Install CLI Command".into(),
             menu_uninstall_cli_tool: "Uninstall CLI Command".into(),
             menu_toggle_workspace: "Toggle Workspace".into(),
+            menu_open_folder: "Open Folder…".into(),
+            menu_recent_folders: "Recent Folders".into(),
             open_markdown_files_prompt: "Open Markdown Files".into(),
             add_language_config_prompt: "Choose Language Config".into(),
             add_theme_config_prompt: "Choose Theme Config".into(),
