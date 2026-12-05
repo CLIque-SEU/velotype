@@ -11,7 +11,8 @@ use crate::components::markdown::inline::{
 };
 use crate::components::markdown::link::parse_link_reference_definitions;
 use crate::components::{
-    Block, BlockKind, BlockRecord, DeleteBack, IndentBlock, Newline, TableCellPosition,
+    Block, BlockKind, BlockRecord, DeleteBack, Heading1, Heading3, IndentBlock, Newline,
+    RemoveHeading, TableCellPosition,
 };
 use crate::i18n::I18nManager;
 use crate::theme::ThemeManager;
@@ -150,6 +151,72 @@ async fn tab_inserts_character_in_paragraph(cx: &mut TestAppContext) {
     block.read_with(cx, |block, _cx| {
         assert_eq!(block.display_text(), "a    b");
         assert_eq!(block.selected_range, 5..5);
+    });
+}
+
+#[gpui::test]
+async fn heading_shortcuts_convert_paragraphs_and_preserve_text(cx: &mut TestAppContext) {
+    let cx = cx.add_empty_window();
+    let block = cx.new(|cx| Block::with_record(cx, BlockRecord::paragraph("Title")));
+
+    cx.update(|window, cx| {
+        block.update(cx, |block, block_cx| {
+            block.on_heading_1(&Heading1, window, block_cx);
+            assert_eq!(block.kind(), BlockKind::Heading { level: 1 });
+
+            block.on_heading_3(&Heading3, window, block_cx);
+            assert_eq!(block.kind(), BlockKind::Heading { level: 3 });
+        });
+    });
+
+    block.read_with(cx, |block, _cx| {
+        assert_eq!(block.display_text(), "Title");
+        assert_eq!(block.record.markdown_line(0, None), "### Title");
+    });
+}
+
+#[gpui::test]
+async fn remove_heading_shortcut_returns_heading_to_paragraph(cx: &mut TestAppContext) {
+    let cx = cx.add_empty_window();
+    let block = cx.new(|cx| {
+        Block::with_record(
+            cx,
+            BlockRecord::with_plain_text(BlockKind::Heading { level: 2 }, "Title"),
+        )
+    });
+
+    cx.update(|window, cx| {
+        block.update(cx, |block, block_cx| {
+            block.on_remove_heading(&RemoveHeading, window, block_cx);
+        });
+    });
+
+    block.read_with(cx, |block, _cx| {
+        assert_eq!(block.kind(), BlockKind::Paragraph);
+        assert_eq!(block.display_text(), "Title");
+        assert_eq!(block.record.markdown_line(0, None), "Title");
+    });
+}
+
+#[gpui::test]
+async fn heading_shortcuts_ignore_non_text_blocks(cx: &mut TestAppContext) {
+    let cx = cx.add_empty_window();
+    let block = cx.new(|cx| {
+        Block::with_record(
+            cx,
+            BlockRecord::with_plain_text(BlockKind::BulletedListItem, "item"),
+        )
+    });
+
+    cx.update(|window, cx| {
+        block.update(cx, |block, block_cx| {
+            block.on_heading_1(&Heading1, window, block_cx);
+        });
+    });
+
+    block.read_with(cx, |block, _cx| {
+        assert_eq!(block.kind(), BlockKind::BulletedListItem);
+        assert_eq!(block.display_text(), "item");
     });
 }
 
@@ -3125,5 +3192,84 @@ async fn typing_destination_into_empty_link_parens_keeps_caret_inside(cx: &mut T
         // Caret stays inside `()`, just before the closing `)`.
         let close = block.display_text().find(')').expect("closing paren");
         assert_eq!(block.selected_range, close..close);
+    });
+}
+
+#[gpui::test]
+async fn markdown_for_current_range_uses_source_text_in_raw_and_code_blocks(
+    cx: &mut TestAppContext,
+) {
+    let cx = cx.add_empty_window();
+    let source = "**fett ä** und `cödé` 😀";
+    let raw = cx.new(|cx| {
+        let mut block = Block::with_record(cx, BlockRecord::paragraph(source));
+        block.set_source_raw_mode();
+        block
+    });
+    let code = cx.new(|cx| {
+        Block::with_record(
+            cx,
+            BlockRecord::new(
+                BlockKind::CodeBlock { language: None },
+                InlineTextTree::plain(source),
+            ),
+        )
+    });
+
+    cx.update(|_, cx| {
+        for block in [&raw, &code] {
+            let block = block.read(cx);
+            // The serialized title escapes `*` and `` ` ``, so its offsets
+            // differ from the display text the selection refers to.
+            assert_ne!(block.record.title.serialize_markdown(), source);
+            for start in 0..=source.len() + 1 {
+                for end in start..=source.len() + 1 {
+                    let expected = crate::text_offsets::normalize_utf8_range(source, start..end);
+                    assert_eq!(
+                        block.markdown_for_current_range(start..end),
+                        source[expected].to_owned(),
+                    );
+                }
+            }
+        }
+    });
+}
+
+#[gpui::test]
+async fn markdown_for_current_range_stays_on_char_boundaries_in_rich_blocks(
+    cx: &mut TestAppContext,
+) {
+    let cx = cx.add_empty_window();
+    let block = cx.new(|cx| {
+        Block::with_record(
+            cx,
+            BlockRecord::new(
+                BlockKind::Paragraph,
+                InlineTextTree::from_markdown("**fett ä** [Läbel](https://ä.de) `cödé` 😀"),
+            ),
+        )
+    });
+
+    cx.update(|_, cx| {
+        block.update(cx, |block, block_cx| {
+            for focused in [false, true] {
+                block.move_to(0, block_cx);
+                block.sync_inline_projection_for_focus(focused);
+                let len = block.display_text().len();
+                for start in 0..=len {
+                    for end in start..=len {
+                        // Panics if a mapped boundary splits a character.
+                        block.markdown_for_current_range(start..end);
+                    }
+                }
+            }
+            block.sync_inline_projection_for_focus(false);
+            let display = block.display_text().to_owned();
+            let start = display.find("fett").unwrap();
+            assert_eq!(
+                block.markdown_for_current_range(start..display.len()),
+                "fett ä** [Läbel](https://ä.de) `cödé` 😀"
+            );
+        });
     });
 }
