@@ -2283,7 +2283,20 @@ impl Editor {
                     };
                     self.focus_block(moved.entity_id());
                 } else {
+                    let children = block.update(cx, |block, _| std::mem::take(&mut block.children));
                     block.update(cx, |block, cx| block.convert_to_paragraph(cx));
+                    // A paragraph cannot carry list children: hoist them to root.
+                    if !children.is_empty() {
+                        if let Some(location) = self.document.find_block_location(block.entity_id())
+                        {
+                            self.document.insert_blocks_at(
+                                location.parent,
+                                location.index + 1,
+                                children,
+                                cx,
+                            );
+                        }
+                    }
                     self.focus_block(block.entity_id());
                 }
 
