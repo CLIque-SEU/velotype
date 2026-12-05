@@ -6,8 +6,8 @@ use std::rc::Rc;
 
 use gpui::*;
 
-use super::{Block, InlineFootnoteHit, InlineLinkHit, code_highlight_color};
-use crate::components::HtmlCssColor;
+use super::{Block, InlineFootnoteHit, InlineLinkHit, SourceLineNumberKey, code_highlight_color};
+use crate::components::{CodeHighlightClass, CodeHighlightSpan, HtmlCssColor};
 use crate::theme::{ThemeColors, ThemeManager};
 
 /// Minimum width reserved for source line-number digits.
@@ -199,19 +199,128 @@ fn build_code_text_runs(
         .code_highlight_result()
         .map(|r| r.spans.as_slice())
         .unwrap_or(&[]);
+    runs_from_highlight_spans(
+        display_text,
+        base_run,
+        highlight_spans,
+        colors,
+        input.marked_range.as_ref(),
+        underline_thickness,
+    )
+}
+
+/// Builds syntax-colored source-mode runs: headings bold, spans and markers colored.
+fn build_markdown_source_text_runs(
+    input: &Block,
+    display_text: &SharedString,
+    base_run: &TextRun,
+    underline_thickness: Pixels,
+    colors: &ThemeColors,
+) -> Vec<TextRun> {
+    let highlight = input.source_highlight_result();
+    let highlight_spans = highlight.map(|r| r.spans.as_slice()).unwrap_or(&[]);
+
+    let mut boundaries = highlight
+        .map(|result| result.boundaries.clone())
+        .unwrap_or_default();
+    boundaries.push(display_text.len());
+    if let Some(marked_range) = input.marked_range.as_ref() {
+        boundaries.push(marked_range.start);
+        boundaries.push(marked_range.end);
+    }
+    // Clamp stale span edges to the current text length and character boundaries.
+    boundaries.retain(|boundary| {
+        *boundary <= display_text.len() && display_text.is_char_boundary(*boundary)
+    });
+    boundaries.sort_unstable();
+    boundaries.dedup();
+
+    let marked_range = input.marked_range.as_ref();
+    let mut runs = Vec::new();
+    let mut span_idx = 0usize;
+    for boundary_pair in boundaries.windows(2) {
+        let start = boundary_pair[0];
+        let end = boundary_pair[1];
+        if start >= end {
+            continue;
+        }
+
+        let is_marked = marked_range
+            .map(|range| start < range.end && range.start < end)
+            .unwrap_or(false);
+        while span_idx < highlight_spans.len() && highlight_spans[span_idx].range.end <= start {
+            span_idx += 1;
+        }
+        let active_class = highlight_spans
+            .get(span_idx)
+            .filter(|span| span.range.start <= start && start < span.range.end)
+            .map(|span| span.class);
+
+        let mut font = base_run.font.clone();
+        let mut run_color = base_run.color;
+        match active_class {
+            // Heading content: bold in the H2 heading colour carries structure.
+            Some(CodeHighlightClass::Type) => {
+                if font.weight < FontWeight::BOLD {
+                    font.weight = FontWeight::BOLD;
+                }
+                run_color = colors.text_h2;
+            }
+            // Fenced content and code spans.
+            Some(CodeHighlightClass::String) => {
+                run_color = colors.code_syntax_string;
+            }
+            // Markers use the link colour; punctuation would blend into body text.
+            Some(CodeHighlightClass::Punctuation) => {
+                run_color = colors.text_link;
+            }
+            _ => {}
+        }
+
+        let underline = is_marked.then_some(UnderlineStyle {
+            color: Some(run_color),
+            thickness: underline_thickness,
+            wavy: false,
+        });
+
+        runs.push(TextRun {
+            len: end - start,
+            font,
+            color: run_color,
+            background_color: base_run.background_color,
+            underline,
+            strikethrough: None,
+        });
+    }
+
+    if runs.is_empty() {
+        vec![base_run.clone()]
+    } else {
+        runs
+    }
+}
+
+/// Builds colored runs from highlight spans, preserving IME mark underlines.
+fn runs_from_highlight_spans(
+    display_text: &SharedString,
+    base_run: &TextRun,
+    highlight_spans: &[CodeHighlightSpan],
+    colors: &ThemeColors,
+    marked_range: Option<&Range<usize>>,
+    underline_thickness: Pixels,
+) -> Vec<TextRun> {
     let mut boundaries = vec![0, display_text.len()];
     for span in highlight_spans {
         boundaries.push(span.range.start);
         boundaries.push(span.range.end);
     }
-    if let Some(marked_range) = input.marked_range.as_ref() {
+    if let Some(marked_range) = marked_range {
         boundaries.push(marked_range.start);
         boundaries.push(marked_range.end);
     }
     boundaries.sort_unstable();
     boundaries.dedup();
 
-    let marked_range = input.marked_range.as_ref();
     let mut runs = Vec::new();
     let mut span_idx = 0usize;
     for boundary_pair in boundaries.windows(2) {
@@ -911,6 +1020,8 @@ pub struct PrepaintState {
     lines: Vec<WrappedLine>,
     /// Shaped source line numbers, when source mode shows them.
     source_line_numbers: Vec<ShapedLine>,
+    /// Freshly rebuilt label cache to persist, or `None` on a cache hit.
+    source_line_number_cache: Option<(SourceLineNumberKey, Vec<ShapedLine>)>,
     /// Width reserved at the left of the text for source line numbers.
     source_line_number_gutter_width: Pixels,
     /// Caret quad for a collapsed selection.
@@ -992,6 +1103,14 @@ impl Element for BlockTextElement {
         let runs: Vec<TextRun> = if !is_placeholder {
             if input.kind().is_code_block() {
                 build_code_text_runs(
+                    input,
+                    &display_text,
+                    &run,
+                    px(theme.dimensions.underline_thickness),
+                    &theme.colors,
+                )
+            } else if input.is_source_raw_mode() {
+                build_markdown_source_text_runs(
                     input,
                     &display_text,
                     &run,
@@ -1099,26 +1218,42 @@ impl Element for BlockTextElement {
             .then(|| source_line_number_gutter_width(lines.len().max(1), font_size))
             .unwrap_or(px(0.0));
         let text_bounds = source_text_bounds(bounds, source_line_number_gutter_width);
+        let source_font = style.font();
+        let label_key = SourceLineNumberKey {
+            line_count: lines.len().max(1),
+            font_size: f32::from(font_size),
+            family: source_font.family.clone(),
+            weight: source_font.weight,
+            style: source_font.style,
+        };
+        let mut rebuilt_labels = None;
         let source_line_numbers = if show_source_line_numbers {
             let run_color = theme.colors.text_placeholder;
-            (1..=lines.len().max(1))
-                .map(|line_number| {
-                    let label = line_number.to_string();
-                    window.text_system().shape_line(
-                        SharedString::from(label.clone()),
-                        font_size,
-                        &[TextRun {
-                            len: label.len(),
-                            font: style.font(),
-                            color: run_color,
-                            background_color: None,
-                            underline: None,
-                            strikethrough: None,
-                        }],
-                        None,
-                    )
-                })
-                .collect()
+            match input.source_line_number_labels.as_ref() {
+                Some((cached_key, labels)) if *cached_key == label_key => labels.clone(),
+                _ => {
+                    let labels: Vec<ShapedLine> = (1..=lines.len().max(1))
+                        .map(|line_number| {
+                            let label = line_number.to_string();
+                            window.text_system().shape_line(
+                                SharedString::from(label.clone()),
+                                font_size,
+                                &[TextRun {
+                                    len: label.len(),
+                                    font: style.font(),
+                                    color: run_color,
+                                    background_color: None,
+                                    underline: None,
+                                    strikethrough: None,
+                                }],
+                                None,
+                            )
+                        })
+                        .collect();
+                    rebuilt_labels = Some((label_key.clone(), labels.clone()));
+                    labels
+                }
+            }
         } else {
             Vec::new()
         };
@@ -1223,6 +1358,7 @@ impl Element for BlockTextElement {
         PrepaintState {
             lines,
             source_line_numbers,
+            source_line_number_cache: rebuilt_labels,
             source_line_number_gutter_width,
             cursor: cursor_quad,
             selection: selection_quads,
@@ -1333,10 +1469,14 @@ impl Element for BlockTextElement {
             window.paint_quad(cursor);
         }
 
-        self.input.update(cx, |input, _cx| {
+        self.input.update(cx, |input, cx| {
             input.last_layout = Some(lines);
             input.last_bounds = Some(text_bounds);
             input.last_line_height = line_height;
+            if let Some(cache) = prepaint.source_line_number_cache.take() {
+                input.source_line_number_labels = Some(cache);
+            }
+            input.schedule_source_highlight_refresh(cx);
         });
     }
 }

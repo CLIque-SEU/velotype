@@ -103,6 +103,28 @@ pub(crate) struct CodeHighlightResult {
     pub(crate) language: CodeLanguageKey,
     /// Ordered nonempty ranges; adjacent ranges with the same class are merged.
     pub(crate) spans: Vec<CodeHighlightSpan>,
+    /// Sorted unique run boundaries (0, span edges, source length).
+    pub(crate) boundaries: Vec<usize>,
+}
+
+impl CodeHighlightResult {
+    /// Builds a result, precomputing the sorted boundaries used by text runs.
+    fn new(language: CodeLanguageKey, spans: Vec<CodeHighlightSpan>, source_len: usize) -> Self {
+        let mut boundaries = Vec::with_capacity(spans.len() * 2 + 2);
+        boundaries.push(0);
+        for span in &spans {
+            boundaries.push(span.range.start);
+            boundaries.push(span.range.end);
+        }
+        boundaries.push(source_len);
+        boundaries.sort_unstable();
+        boundaries.dedup();
+        Self {
+            language,
+            spans,
+            boundaries,
+        }
+    }
 }
 
 /// Language aliases accepted from fenced-code info strings.
@@ -218,6 +240,7 @@ const HIGHLIGHT_NAMES: &[&str] = &[
     "function.builtin",
     "keyword",
     "module",
+    "none",
     "number",
     "operator",
     "property",
@@ -227,8 +250,15 @@ const HIGHLIGHT_NAMES: &[&str] = &[
     "punctuation.delimiter",
     "punctuation.special",
     "string",
+    "string.escape",
     "string.special",
     "tag",
+    "text.emphasis",
+    "text.literal",
+    "text.reference",
+    "text.strong",
+    "text.title",
+    "text.uri",
     "type",
     "type.builtin",
     "variable",
@@ -241,6 +271,19 @@ const HIGHLIGHT_NAMES: &[&str] = &[
 struct CodeHighlightRegistry {
     /// Successfully constructed configurations for enabled grammar bundles.
     configs: HashMap<CodeLanguageKey, HighlightConfiguration>,
+}
+
+/// Markdown block+inline configurations built once; `None` degrades to registry-only highlighting.
+#[cfg(feature = "code-highlight-official")]
+static MARKDOWN_CONFIGS: LazyLock<Option<(HighlightConfiguration, HighlightConfiguration)>> =
+    LazyLock::new(|| Some((build_markdown_config()?, build_markdown_inline_config()?)));
+
+/// Prebuilds highlight caches so the first source-mode keystroke never compiles queries.
+pub(crate) fn warm_highlight_caches() {
+    #[cfg(feature = "code-highlight-official")]
+    LazyLock::force(&MARKDOWN_CONFIGS);
+    #[cfg(feature = "code-highlight-core")]
+    LazyLock::force(&CODE_HIGHLIGHT_REGISTRY);
 }
 
 /// Process-wide immutable configurations initialized on first highlighting request.
@@ -439,6 +482,17 @@ fn build_markdown_config() -> Option<HighlightConfiguration> {
     )
 }
 
+/// Builds Markdown inline highlighting for block-injected content (emphasis, code spans, links).
+fn build_markdown_inline_config() -> Option<HighlightConfiguration> {
+    configure_highlights(
+        tree_sitter_md::INLINE_LANGUAGE.into(),
+        "markdown-inline",
+        tree_sitter_md::HIGHLIGHT_QUERY_INLINE,
+        "",
+        "",
+    )
+}
+
 /// Builds Bash highlighting from the grammar's bundled captures.
 fn build_bash_config() -> Option<HighlightConfiguration> {
     configure_highlights(
@@ -605,64 +659,120 @@ pub(crate) fn resolve_code_language_key(language: Option<&str>) -> Option<CodeLa
     descriptor_for_language(normalized).map(|descriptor| descriptor.key)
 }
 
-/// Highlights source bytes for a recognized language, without resolving injected grammars.
-/// Unknown languages return `None`; missing grammars or any highlighting error yield empty spans.
+/// Highlights source bytes for a recognized language; unknown names return `None`.
 pub(crate) fn highlight_code_block(
     language: Option<&str>,
     source: &str,
 ) -> Option<CodeHighlightResult> {
     let key = resolve_code_language_key(language)?;
 
+    // Markdown pairs block and inline grammar passes; block spans win on overlap.
+    #[cfg(feature = "code-highlight-official")]
+    if key == CodeLanguageKey::Markdown
+        && let Some(result) = highlight_markdown_with_inline(source)
+    {
+        return Some(result);
+    }
+
     #[cfg(feature = "code-highlight-core")]
     if let Some(config) = CODE_HIGHLIGHT_REGISTRY.config_for(key) {
         let mut highlighter = Highlighter::new();
-        let events = match highlighter.highlight(config, source.as_bytes(), None, None, |_| None) {
-            Ok(events) => events,
-            Err(_) => {
-                return Some(CodeHighlightResult {
-                    language: key,
-                    spans: Vec::new(),
-                });
-            }
-        };
-
-        let mut spans = Vec::new();
-        let mut active = Vec::new();
-        for event in events {
-            let Ok(event) = event else {
-                return Some(CodeHighlightResult {
-                    language: key,
-                    spans: Vec::new(),
-                });
-            };
-
-            match event {
-                HighlightEvent::Source { start, end } => {
-                    if let Some(class) = active.last().copied() {
-                        push_highlight_span(&mut spans, start..end, class);
-                    }
-                }
-                HighlightEvent::HighlightStart(highlight) => {
-                    if let Some(class) = class_for_highlight(highlight) {
-                        active.push(class);
-                    }
-                }
-                HighlightEvent::HighlightEnd => {
-                    active.pop();
-                }
-            }
-        }
-
-        return Some(CodeHighlightResult {
-            language: key,
-            spans,
-        });
+        let spans = spans_from_highlight_events(
+            highlighter
+                .highlight(config, source.as_bytes(), None, None, |_| None)
+                .ok()?,
+        );
+        return Some(CodeHighlightResult::new(key, spans, source.len()));
     }
 
-    Some(CodeHighlightResult {
-        language: key,
-        spans: Vec::new(),
-    })
+    Some(CodeHighlightResult::new(key, Vec::new(), source.len()))
+}
+
+/// Collects highlight spans from a tree-sitter highlight event stream.
+fn spans_from_highlight_events(
+    events: impl Iterator<Item = Result<HighlightEvent, tree_sitter_highlight::Error>>,
+) -> Vec<CodeHighlightSpan> {
+    let mut spans = Vec::new();
+    let mut active = Vec::new();
+    for event in events {
+        let Ok(event) = event else { continue };
+        match event {
+            HighlightEvent::Source { start, end } => {
+                if let Some(class) = active.last().copied() {
+                    push_highlight_span(&mut spans, start..end, class);
+                }
+            }
+            HighlightEvent::HighlightStart(highlight) => {
+                if let Some(class) = class_for_highlight(highlight) {
+                    active.push(class);
+                }
+            }
+            HighlightEvent::HighlightEnd => {
+                active.pop();
+            }
+        }
+    }
+    spans
+}
+
+/// Highlights raw Markdown source (block + inline grammar passes) onto theme colors.
+pub(crate) fn highlight_markdown_source(source: &str) -> CodeHighlightResult {
+    highlight_code_block(Some("markdown"), source)
+        .expect("the markdown language key resolves to a registered grammar")
+}
+
+/// Runs Markdown block and inline grammar passes, merging with block precedence.
+#[cfg(feature = "code-highlight-official")]
+fn highlight_markdown_with_inline(source: &str) -> Option<CodeHighlightResult> {
+    let Some((markdown_config, inline_config)) = MARKDOWN_CONFIGS.as_ref() else {
+        return None;
+    };
+    let mut highlighter = Highlighter::new();
+
+    let block_spans = spans_from_highlight_events(
+        highlighter
+            .highlight(
+                markdown_config,
+                source.as_bytes(),
+                None,
+                None,
+                |injection_name| {
+                    resolve_code_language_key(Some(injection_name))
+                        .and_then(|key| CODE_HIGHLIGHT_REGISTRY.config_for(key))
+                },
+            )
+            .ok()?,
+    );
+    let inline_spans = spans_from_highlight_events(
+        highlighter
+            .highlight(inline_config, source.as_bytes(), None, None, |_| None)
+            .ok()?,
+    );
+
+    // Linear merge over sorted spans: the first block past the advance point decides overlap.
+    let mut spans = Vec::with_capacity(block_spans.len() + inline_spans.len());
+    let mut block_index = 0usize;
+    for span in inline_spans {
+        while block_index < block_spans.len()
+            && block_spans[block_index].range.end <= span.range.start
+        {
+            block_index += 1;
+        }
+        let overlaps_block = block_spans
+            .get(block_index)
+            .is_some_and(|block| block.range.start < span.range.end);
+        if !overlaps_block {
+            spans.push(span);
+        }
+    }
+    spans.extend(block_spans);
+    spans.sort_by_key(|span| span.range.start);
+
+    Some(CodeHighlightResult::new(
+        CodeLanguageKey::Markdown,
+        spans,
+        source.len(),
+    ))
 }
 
 /// Appends a nonempty source range, merging it with an adjacent span of the same class.
@@ -693,9 +803,10 @@ fn class_for_highlight(highlight: Highlight) -> Option<CodeHighlightClass> {
     Some(match *name {
         "comment" => CodeHighlightClass::Comment,
         "keyword" | "tag" => CodeHighlightClass::Keyword,
-        "string" | "string.special" | "embedded" => CodeHighlightClass::String,
+        "string" | "string.special" | "string.escape" | "embedded" | "text.literal"
+        | "text.uri" | "text.reference" => CodeHighlightClass::String,
         "number" => CodeHighlightClass::Number,
-        "type" | "type.builtin" | "module" => CodeHighlightClass::Type,
+        "type" | "type.builtin" | "module" | "text.title" => CodeHighlightClass::Type,
         "function" | "function.builtin" | "constructor" => CodeHighlightClass::Function,
         "constant" | "constant.builtin" => CodeHighlightClass::Constant,
         "variable" | "variable.builtin" | "variable.parameter" => CodeHighlightClass::Variable,
@@ -727,7 +838,71 @@ pub(crate) fn code_highlight_color(colors: &ThemeColors, class: CodeHighlightCla
 
 #[cfg(test)]
 mod tests {
-    use super::{CodeLanguageKey, highlight_code_block, resolve_code_language_key};
+    use super::{
+        CodeHighlightClass, CodeLanguageKey, highlight_code_block, highlight_markdown_source,
+        resolve_code_language_key,
+    };
+
+    #[test]
+    fn markdown_source_highlights_headings_fences_and_code_spans() {
+        let source = "# Title\n\n```rust\nfn x() {}\n```\n\nSome `code` span.";
+        let result = highlight_markdown_source(source);
+
+        let has_type_span_over_heading = result.spans.iter().any(|span| {
+            span.class == CodeHighlightClass::Type && source[span.range.clone()].contains("Title")
+        });
+        assert!(
+            has_type_span_over_heading,
+            "heading text should map to a Type span"
+        );
+
+        let fence_start = source.find("```rust").expect("fence present");
+        let has_punctuation_on_fence_marker = result.spans.iter().any(|span| {
+            span.class == CodeHighlightClass::Punctuation
+                && span.range.start >= fence_start
+                && span.range.start < fence_start + 3
+        });
+        assert!(
+            has_punctuation_on_fence_marker,
+            "fence markers should map to Punctuation spans"
+        );
+
+        // The rust injection resolves through the registry, so fence content gets language spans.
+        let fence_body = fence_start..source.len();
+        let has_keyword_or_function_in_fence = result.spans.iter().any(|span| {
+            fence_body.contains(&span.range.start)
+                && matches!(
+                    span.class,
+                    CodeHighlightClass::Keyword | CodeHighlightClass::Function
+                )
+        });
+        assert!(
+            has_keyword_or_function_in_fence,
+            "fence content should be highlighted with the injected language"
+        );
+
+        let code_span_start = source.find("`code`").expect("code span present");
+        let has_string_span_over_code = result.spans.iter().any(|span| {
+            span.class == CodeHighlightClass::String
+                && span.range.start >= code_span_start
+                && span.range.end <= code_span_start + "`code`".len()
+        });
+        assert!(
+            has_string_span_over_code,
+            "unexpected spans: {:?}",
+            result.spans
+        );
+    }
+
+    #[test]
+    fn markdown_source_with_only_plain_text_yields_spans_without_panics() {
+        let result = highlight_markdown_source("plain paragraph text");
+        assert!(
+            result.spans.len() <= 1,
+            "unexpected spans: {:?}",
+            result.spans
+        );
+    }
 
     #[test]
     fn balanced_bundle_aliases_resolve_to_expected_keys() {

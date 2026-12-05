@@ -213,6 +213,9 @@ fn main() {
     #[cfg(target_os = "macos")]
     let open_file_requested = Arc::new(AtomicBool::new(false));
 
+    // Warm highlight caches off the startup path so the first edit never compiles queries.
+    std::thread::spawn(components::warm_highlight_caches);
+
     let app = gpui_platform::application().with_assets(VelotypeAssets);
 
     #[cfg(target_os = "macos")]
