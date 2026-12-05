@@ -1922,6 +1922,11 @@ impl Editor {
                         crate::components::UndoCaptureKind::NonCoalescible,
                         cx,
                     );
+                } else {
+                    // The block-local Changed finalize saw an unchanged document and dropped the staged entry.
+                    self.prepare_undo_capture_from_stable_snapshot(
+                        crate::components::UndoCaptureKind::NonCoalescible,
+                    );
                 }
                 let current_kind = block.read(cx).kind();
                 let new_block = Self::new_block(

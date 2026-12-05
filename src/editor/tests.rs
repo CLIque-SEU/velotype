@@ -50,6 +50,64 @@ fn redraw(cx: &mut gpui::VisualTestContext) {
 }
 
 #[gpui::test]
+async fn undo_restores_list_operations_to_canonical_source(cx: &mut TestAppContext) {
+    init_editor_test_app(cx);
+    let cases = [
+        (
+            "enter at end of nested item",
+            "+ a\n    + b\n+ c\n",
+            "last",
+            "enter",
+            "- a\n  - b\n- c",
+        ),
+        (
+            "shift-tab at root item with children",
+            "+ a\n    + b\n+ c\n",
+            "first",
+            "shift-tab",
+            "- a\n  - b\n- c",
+        ),
+        ("tab at paragraph", "para\n", "first", "tab", "para"),
+    ];
+    for (label, markdown, target, action, expected_after_undo) in cases {
+        let (editor, cx) = cx.add_window_view(move |_window, cx| {
+            Editor::from_markdown(cx, markdown.to_string(), None)
+        });
+        editor.update(cx, |editor, cx| {
+            let entity = match target {
+                "last" => editor
+                    .document
+                    .visible_blocks()
+                    .last()
+                    .expect("blocks")
+                    .entity
+                    .clone(),
+                _ => editor.document.first_root().expect("root").clone(),
+            };
+            let len = entity.read(cx).display_text().len();
+            entity.update(cx, |block, _| block.selected_range = len..len);
+            editor.focus_block(entity.entity_id());
+        });
+        redraw(cx);
+        cx.simulate_keystrokes(action);
+        redraw(cx);
+        editor.update(cx, |editor, _| {
+            assert!(
+                !editor.undo_history.is_empty(),
+                "{label}: the operation must stage an undo entry"
+            );
+        });
+        cx.simulate_keystrokes("ctrl-z");
+        redraw(cx);
+        let restored = editor.update(cx, |editor, cx| editor.document.markdown_text(cx));
+        assert_eq!(
+            restored, expected_after_undo,
+            "{label}: undo must restore the canonical pre-operation source"
+        );
+    }
+}
+
+#[gpui::test]
 #[ignore]
 async fn diagnostic_outdent_root_with_children(cx: &mut TestAppContext) {
     init_editor_test_app(cx);
