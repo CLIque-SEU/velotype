@@ -533,8 +533,9 @@ fn is_empty_json_value(value: &Value) -> bool {
 mod tests {
     use super::{
         RECENT_FILES_LIMIT, VelotypeConfigDirs, parse_jsonc_value, prune_empty_json_values,
-        read_recent_files_with_dirs, record_recent_file_with_dirs, remove_recent_file_with_dirs,
-        sanitize_config_file_stem, strip_jsonc_comments,
+        read_recent_files_with_dirs, read_recent_folders_with_dirs, record_recent_file_with_dirs,
+        record_recent_folder_with_dirs, remove_recent_file_with_dirs,
+        remove_recent_folder_with_dirs, sanitize_config_file_stem, strip_jsonc_comments,
     };
     use serde_json::json;
     use std::path::{Path, PathBuf};

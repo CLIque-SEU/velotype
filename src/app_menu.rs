@@ -458,13 +458,13 @@ fn prompt_and_set_workspace_folder_with_error_window(
             let Some(folder) = paths.pop() else {
                 return;
             };
-            let _ = cx.update(move |cx| {
+            cx.update(move |cx| {
                 set_workspace_folder_on_active_editor(&folder, cx);
             });
         }
         Ok(Err(err)) => {
             let detail = err.to_string();
-            let _ = cx.update(move |cx| {
+            cx.update(move |cx| {
                 let title = cx
                     .global::<I18nManager>()
                     .strings()
@@ -987,9 +987,13 @@ fn build_menus(
             disabled: false,
             items: {
                 let mut items = vec![MenuItem::action(
+                    strings.menu_toggle_workspace.clone(),
+                    ToggleWorkspace,
+                )];
+                items.push(MenuItem::action(
                     strings.menu_open_folder.clone(),
                     OpenWorkspaceFolder,
-                )];
+                ));
                 let folder_items = recent_folders_for_menu()
                     .iter()
                     .map(|path| {
@@ -1004,10 +1008,6 @@ fn build_menus(
                         items: folder_items,
                     }));
                 }
-                items.push(MenuItem::action(
-                    strings.menu_toggle_workspace.clone(),
-                    ToggleWorkspace,
-                ));
                 items
             },
         },
