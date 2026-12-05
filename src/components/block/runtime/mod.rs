@@ -1,7 +1,9 @@
 //! Editable block runtime and block-local state transitions.
 
+use std::cell::Cell;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -31,7 +33,8 @@ use crate::components::markdown::inline::{
     InlineStyle, InlineTextTree, StyleFlag,
 };
 use crate::components::{
-    TableAxisHighlight, TableAxisMarker, TableCellPosition, TableColumnAlignment, TableRuntime,
+    MermaidDrag, MermaidFrame, MermaidView, TableAxisHighlight, TableAxisMarker, TableCellPosition,
+    TableColumnAlignment, TableRuntime,
 };
 
 /// Inline formatting command issued by editor actions.
@@ -238,6 +241,20 @@ pub struct Block {
     numbered_list_restart_requested: bool,
     /// Pending editor request to reparse quote structure.
     quote_reparse_requested: bool,
+    /// Zoom and pan state of the rendered Mermaid preview.
+    pub(crate) mermaid_view: MermaidView,
+    /// Active pointer press over the Mermaid preview.
+    pub(crate) mermaid_drag: Option<MermaidDrag>,
+    /// Last prepainted bounds of the Mermaid preview viewport.
+    pub(crate) mermaid_viewport_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// Geometry of the last rendered Mermaid preview frame.
+    pub(crate) mermaid_frame: Option<MermaidFrame>,
+    /// Whether the pointer is over the Mermaid preview.
+    pub(crate) mermaid_hovered: bool,
+    /// Whether the modifier-zoom hint is showing on the Mermaid preview.
+    pub(crate) mermaid_zoom_hint_visible: bool,
+    /// Deferred task that hides the Mermaid zoom hint.
+    pub(crate) mermaid_zoom_hint_task: Option<Task<()>>,
 }
 
 /// Cached standalone image presentation state for a block.
@@ -338,6 +355,13 @@ impl Block {
             list_group_separator_candidate: false,
             numbered_list_restart_requested: false,
             quote_reparse_requested: false,
+            mermaid_view: MermaidView::default(),
+            mermaid_drag: None,
+            mermaid_viewport_bounds: Rc::default(),
+            mermaid_frame: None,
+            mermaid_hovered: false,
+            mermaid_zoom_hint_visible: false,
+            mermaid_zoom_hint_task: None,
         };
         block.sync_code_highlight();
         block.refresh_cached_display_text();
@@ -1211,6 +1235,24 @@ impl Block {
             .visible_to_markdown_range(clean_range)
     }
 
+    /// Returns the Markdown source for a current-display range.
+    ///
+    /// Raw and code blocks edit their source directly, so their display text
+    /// already is the source; slicing the serialized title instead would apply
+    /// offsets to an escaped string (`*` -> `\*`) and can split a character.
+    pub(crate) fn markdown_for_current_range(&self, range: Range<usize>) -> String {
+        if self.uses_raw_text_editing() || self.kind().is_code_block() {
+            let text = self.display_text();
+            let range = crate::text_offsets::normalize_utf8_range(text, range);
+            return text.get(range).unwrap_or_default().to_owned();
+        }
+
+        let markdown = self.record.title.serialize_markdown();
+        let range = self.current_range_to_markdown_range(range);
+        let range = crate::text_offsets::normalize_utf8_range(&markdown, range);
+        markdown.get(range).unwrap_or_default().to_owned()
+    }
+
     /// Maps a Markdown byte range into current display coordinates.
     pub(crate) fn markdown_range_to_current_range(&self, range: Range<usize>) -> Range<usize> {
         if self.uses_raw_text_editing() || self.kind().is_code_block() {
@@ -1916,6 +1958,44 @@ impl Block {
         self.clear_vertical_motion();
         cx.emit(BlockEvent::Changed);
         cx.notify();
+    }
+
+    /// Converts this block to a heading of `level` when it is an editable
+    /// paragraph or heading. Returns whether the kind changed.
+    pub(crate) fn set_heading_level(&mut self, level: u8, cx: &mut Context<Self>) -> bool {
+        let current_kind = self.kind();
+        if self.uses_raw_text_editing()
+            || !(1..=6).contains(&level)
+            || !self.children.is_empty()
+            || !matches!(
+                &current_kind,
+                BlockKind::Paragraph | BlockKind::Heading { .. }
+            )
+            || matches!(current_kind, BlockKind::Heading { level: current } if current == level)
+        {
+            return false;
+        }
+
+        self.prepare_undo_capture(UndoCaptureKind::NonCoalescible, cx);
+        self.record.kind = BlockKind::Heading { level };
+        self.record.raw_fallback = None;
+        self.quote_reparse_requested = false;
+        self.mark_changed(cx);
+        true
+    }
+
+    /// Converts an editable heading back to a paragraph. Returns whether the
+    /// kind changed.
+    pub(crate) fn remove_heading(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.uses_raw_text_editing()
+            || !self.children.is_empty()
+            || !matches!(self.kind(), BlockKind::Heading { .. })
+        {
+            return false;
+        }
+
+        self.convert_to_paragraph(cx);
+        true
     }
 
     /// Converts this block to a paragraph with an undo boundary.
