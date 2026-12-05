@@ -16,6 +16,11 @@ impl Block {
         self.code_highlight.as_ref()
     }
 
+    /// Returns the cached raw-Markdown highlight spans for source-raw blocks.
+    pub(crate) fn source_highlight_result(&self) -> Option<&CodeHighlightResult> {
+        self.source_highlight.as_ref()
+    }
+
     /// Recomputes highlighting from the block's language and clean visible text.
     pub(super) fn sync_code_highlight(&mut self) {
         self.code_highlight = match &self.record.kind {

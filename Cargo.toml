@@ -120,6 +120,10 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 # in `benches/common/mod.rs` (a subdirectory, so Cargo doesn't compile it as
 # yet another bench target).
 [[bench]]
+name = "highlight_markdown_source"
+harness = false
+
+[[bench]]
 name = "theme_arc"
 harness = false
 

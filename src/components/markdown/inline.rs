@@ -277,18 +277,6 @@ fn escape_link_title(title: &str) -> String {
     escaped
 }
 
-/// A cursor inside the inline text tree.
-///
-/// `fragment_index` identifies the fragment and `byte_offset` addresses a byte
-/// boundary inside that fragment's text.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct TextCursor {
-    /// Index of the containing fragment.
-    pub fragment_index: usize,
-    /// UTF-8 byte offset within the fragment text.
-    pub byte_offset: usize,
-}
-
 /// A visible-text range with its associated [`InlineStyle`], used by
 /// the render cache to build styled text runs for the text system.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -325,20 +313,13 @@ pub struct InlineInsertionAttributes {
 /// Pre-computed view of an [`InlineTextTree`] optimized for rendering.
 ///
 /// Flattens the fragment tree into a visible text string plus a list of
-/// [`InlineSpan`]s. Also maintains byte-offset mappings between visible text
-/// and fragment positions.
+/// [`InlineSpan`]s.
 #[derive(Clone, Debug, Default)]
 pub struct InlineRenderCache {
     /// Concatenated fragment text.
     visible_text: String,
     /// Styled byte ranges within `visible_text`.
     spans: Vec<InlineSpan>,
-    /// Visible byte offset to fragment position.
-    #[allow(dead_code)]
-    visible_to_tree: Vec<TextCursor>,
-    /// Starting visible byte offset of each fragment, plus the final end.
-    #[allow(dead_code)]
-    tree_to_visible: Vec<usize>,
 }
 
 /// Bidirectional offset map between source Markdown and visible inline text.
@@ -390,12 +371,9 @@ impl InlineRenderCache {
     pub fn from_tree(tree: &InlineTextTree) -> Self {
         let mut visible_text = String::new();
         let mut spans = Vec::new();
-        let mut visible_to_tree = vec![TextCursor::default(); tree.visible_len() + 1];
-        let mut tree_to_visible = Vec::with_capacity(tree.fragments.len() + 1);
         let mut visible_offset = 0;
 
-        for (fragment_index, fragment) in tree.fragments.iter().enumerate() {
-            tree_to_visible.push(visible_offset);
+        for fragment in &tree.fragments {
             let fragment_start = visible_offset;
             visible_text.push_str(&fragment.text);
             let fragment_len = fragment.text.len();
@@ -413,26 +391,12 @@ impl InlineRenderCache {
                 });
             }
 
-            for byte_offset in 0..=fragment_len {
-                visible_to_tree[fragment_start + byte_offset] = TextCursor {
-                    fragment_index,
-                    byte_offset,
-                };
-            }
-
             visible_offset += fragment_len;
-        }
-
-        tree_to_visible.push(visible_offset);
-        if tree.fragments.is_empty() {
-            visible_to_tree[0] = TextCursor::default();
         }
 
         Self {
             visible_text,
             spans,
-            visible_to_tree,
-            tree_to_visible,
         }
     }
 
@@ -1231,10 +1195,25 @@ impl InlineTextTree {
         }
         temp.append_tree(after);
         temp.normalize_fragments();
-        let len = temp.visible_len();
         InlineEditResult {
             tree: InlineTextTree::from_fragments(temp.fragments),
-            visible_to_normalized: (0..=len).collect(),
+            visible_to_normalized: None,
+        }
+    }
+
+    /// Splices raw text in place, keeping offsets unchanged (source-mode fast path).
+    pub fn splice_visible_range_raw(
+        &self,
+        range: Range<usize>,
+        new_text: &str,
+    ) -> InlineEditResult {
+        let mut text = self.visible_text().to_string();
+        let start = range.start.min(text.len());
+        let end = range.end.clamp(start, text.len());
+        text.replace_range(start..end, new_text);
+        InlineEditResult {
+            tree: Self::plain(text),
+            visible_to_normalized: None,
         }
     }
 
@@ -1267,7 +1246,7 @@ impl InlineTextTree {
         );
         InlineEditResult {
             tree: InlineTextTree::from_fragments(builder.fragments),
-            visible_to_normalized: builder.visible_to_normalized,
+            visible_to_normalized: Some(builder.visible_to_normalized),
         }
     }
 
@@ -1338,17 +1317,20 @@ impl InlineTextTree {
 pub struct InlineEditResult {
     /// Parsed and normalized inline text.
     pub tree: InlineTextTree,
-    /// Input visible byte boundary to normalized visible byte boundary.
-    visible_to_normalized: Vec<usize>,
+    /// Input-to-normalized offset table; `None` when offsets pass through unchanged.
+    visible_to_normalized: Option<Vec<usize>>,
 }
 
 impl InlineEditResult {
     /// Map an input visible byte offset to a normalized offset, clamping at end.
     pub fn map_offset(&self, offset: usize) -> usize {
-        self.visible_to_normalized
-            .get(offset.min(self.visible_to_normalized.len().saturating_sub(1)))
-            .copied()
-            .unwrap_or(0)
+        match &self.visible_to_normalized {
+            Some(table) => table
+                .get(offset.min(table.len().saturating_sub(1)))
+                .copied()
+                .unwrap_or(0),
+            None => offset,
+        }
     }
 
     /// Map both boundaries of an input visible byte range.
@@ -2045,8 +2027,13 @@ fn parse_inline_link(
     for token in label_tokens {
         let token_len = token.source_range.len();
         for delta in 0..=token_len {
-            builder.visible_to_normalized[token.source_range.start + delta] =
-                normalized_start + label_result.visible_to_normalized[local_boundary + delta];
+            builder.visible_to_normalized[token.source_range.start + delta] = normalized_start
+                + label_result
+                    .visible_to_normalized
+                    .as_deref()
+                    .and_then(|table| table.get(local_boundary + delta))
+                    .copied()
+                    .unwrap_or(local_boundary + delta);
         }
         local_boundary += token_len;
     }

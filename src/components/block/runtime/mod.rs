@@ -23,7 +23,7 @@ use super::{
     BlockEvent, BlockKind, BlockRecord, CalloutVariant, FootnoteRegistry, InlineFootnoteHit,
     UndoCaptureKind,
 };
-use super::{CodeHighlightResult, highlight_code_block};
+use super::{CodeHighlightResult, highlight_code_block, highlight_markdown_source};
 use super::{
     ImageReferenceDefinitions, ImageResolvedSource, ImageSyntax, LinkReferenceDefinitions,
     parse_standalone_image, resolve_image_source,
@@ -111,6 +111,16 @@ pub struct Block {
     pub(crate) render_cache: InlineRenderCache,
     /// Highlight spans for code-block contents, when available.
     code_highlight: Option<CodeHighlightResult>,
+    /// Highlight spans for raw Markdown in source mode, when applicable.
+    source_highlight: Option<CodeHighlightResult>,
+    /// Content hash of the text the cached source-highlight spans cover.
+    source_highlight_key: Option<u64>,
+    /// When a source-highlight result last landed, for burst coalescing.
+    source_highlight_refreshed_at: Option<Instant>,
+    /// Pending background highlight pass (coalescing wait, parse, guarded landing).
+    source_highlight_task: Option<Task<()>>,
+    /// Shaped source line-number labels keyed by their layout inputs.
+    pub(super) source_line_number_labels: Option<(SourceLineNumberKey, Vec<ShapedLine>)>,
     /// Child block entities in document order.
     pub children: Vec<Entity<Block>>,
     /// Focus target for the block body.
@@ -282,6 +292,31 @@ pub(crate) enum CollapsedCaretAffinity {
     OuterEnd,
 }
 
+/// Minimum interval between source-highlight recomputes while typing.
+const SOURCE_HIGHLIGHT_MIN_INTERVAL: Duration = Duration::from_millis(150);
+
+/// Content hash used to skip redundant source-highlight recomputes.
+fn source_highlight_key(text: &str) -> u64 {
+    let mut hasher = std::hash::DefaultHasher::new();
+    std::hash::Hash::hash(&text, &mut hasher);
+    std::hash::Hasher::finish(&hasher)
+}
+
+/// Layout inputs that determine shaped source line-number labels.
+#[derive(Clone, PartialEq)]
+pub(super) struct SourceLineNumberKey {
+    /// Hard line count feeding the gutter.
+    pub(super) line_count: usize,
+    /// Font size the labels were shaped at.
+    pub(super) font_size: f32,
+    /// Font family the labels were shaped with.
+    pub(super) family: SharedString,
+    /// Font weight the labels were shaped with.
+    pub(super) weight: FontWeight,
+    /// Font slant the labels were shaped with.
+    pub(super) style: FontStyle,
+}
+
 impl Block {
     /// Creates runtime state and caches for a persistent block record.
     pub fn with_record(cx: &mut Context<Self>, record: BlockRecord) -> Self {
@@ -291,6 +326,11 @@ impl Block {
             record,
             render_cache,
             code_highlight: None,
+            source_highlight: None,
+            source_highlight_key: None,
+            source_highlight_refreshed_at: None,
+            source_highlight_task: None,
+            source_line_number_labels: None,
             children: Vec::new(),
             focus_handle: cx.focus_handle(),
             code_language_focus_handle: cx.focus_handle(),
@@ -364,6 +404,7 @@ impl Block {
             mermaid_zoom_hint_task: None,
         };
         block.sync_code_highlight();
+        block.sync_source_highlight();
         block.refresh_cached_display_text();
         block
     }
@@ -376,6 +417,60 @@ impl Block {
     /// Whether this block is editing source Markdown without rich parsing.
     pub(crate) fn is_source_raw_mode(&self) -> bool {
         self.edit_mode == EditMode::SourceRaw
+    }
+
+    /// Clears source-highlight state outside raw mode; spans refresh asynchronously.
+    pub(super) fn sync_source_highlight(&mut self) {
+        if !self.is_source_raw_mode() {
+            self.source_highlight = None;
+            self.source_highlight_key = None;
+            self.source_highlight_refreshed_at = None;
+            self.source_highlight_task = None;
+        }
+    }
+
+    /// Spawns one background highlight pass; the result lands only if the text still matches.
+    pub(crate) fn schedule_source_highlight_refresh(&mut self, cx: &mut Context<Self>) {
+        if !self.is_source_raw_mode() || self.source_highlight_task.is_some() {
+            return;
+        }
+        let current_key = source_highlight_key(self.render_cache.visible_text());
+        if self.source_highlight_key == Some(current_key) {
+            return;
+        }
+        let wait = self
+            .source_highlight_refreshed_at
+            .map(|at| SOURCE_HIGHLIGHT_MIN_INTERVAL.saturating_sub(at.elapsed()))
+            .unwrap_or(Duration::ZERO);
+        self.source_highlight_task = Some(cx.spawn(async move |this, cx| {
+            if !wait.is_zero() {
+                cx.background_executor().timer(wait).await;
+            }
+            let Ok((source, spawned_key)) = this.update(cx, |this, _| {
+                let source = this.render_cache.visible_text().to_string();
+                let spawned_key = source_highlight_key(&source);
+                (source, spawned_key)
+            }) else {
+                return;
+            };
+            let parsed = cx
+                .background_executor()
+                .spawn(async move { highlight_markdown_source(&source) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.source_highlight_task = None;
+                // Generation guard: drop the parse when the text moved on.
+                if source_highlight_key(this.render_cache.visible_text()) == spawned_key {
+                    this.source_highlight_key = Some(spawned_key);
+                    this.source_highlight_refreshed_at = Some(Instant::now());
+                    this.source_highlight = Some(parsed);
+                    cx.notify();
+                } else {
+                    this.schedule_source_highlight_refresh(cx);
+                }
+            })
+            .ok();
+        }));
     }
 
     /// Whether line numbers are enabled for source editing.
@@ -426,6 +521,7 @@ impl Block {
         self.clear_inline_projection();
         self.edit_mode = EditMode::SourceRaw;
         self.show_source_line_numbers = false;
+        self.sync_source_highlight();
     }
 
     /// Switches to raw source editing with line numbers.
@@ -628,6 +724,7 @@ impl Block {
             self.projection.is_some() && self.edit_mode.supports_inline_projection();
         self.render_cache = self.record.title.render_cache();
         self.sync_code_highlight();
+        self.sync_source_highlight();
         self.sync_image_runtime();
         self.projection = None;
         self.projection_cache_key = None;
@@ -1879,24 +1976,36 @@ impl Block {
         }
 
         let clean_range = self.current_to_clean_range(visible_range.clone());
-        let mut base_title = self.record.title.clone();
         let overlaps_delimiters = self.projection.is_some() && !self.uses_raw_text_editing();
-        if overlaps_delimiters {
-            let touched_styles = self.projected_styles_touching_display_range(&visible_range);
-            if !touched_styles.is_empty() {
-                base_title.unwrap_styles_on_fragments(&touched_styles);
-            }
-        }
-
-        let base_visible_len = base_title.visible_text().len();
+        let base_visible_len = self.record.title.visible_text().len();
         let replaced_text = self.display_text()[visible_range.clone()].to_string();
         let result = if self.uses_raw_text_editing() {
-            base_title.replace_visible_range_raw(
-                clean_range.clone(),
-                new_text,
-                InlineInsertionAttributes::default(),
-            )
+            if matches!(&self.record.title.fragments[..], [fragment]
+                if fragment.style == InlineStyle::default()
+                    && fragment.html_style.is_none()
+                    && fragment.link.is_none()
+                    && fragment.footnote.is_none()
+                    && fragment.math.is_none())
+            {
+                // One flat plain fragment: splice in place instead of a full tree rebuild.
+                self.record
+                    .title
+                    .splice_visible_range_raw(clean_range.clone(), new_text)
+            } else {
+                self.record.title.replace_visible_range_raw(
+                    clean_range.clone(),
+                    new_text,
+                    InlineInsertionAttributes::default(),
+                )
+            }
         } else {
+            let mut base_title = self.record.title.clone();
+            if overlaps_delimiters {
+                let touched_styles = self.projected_styles_touching_display_range(&visible_range);
+                if !touched_styles.is_empty() {
+                    base_title.unwrap_styles_on_fragments(&touched_styles);
+                }
+            }
             base_title.replace_visible_range_with_link_references(
                 clean_range.clone(),
                 new_text,
