@@ -114,7 +114,11 @@ impl Editor {
             .map(|line| {
                 Self::new_block(
                     cx,
-                    BlockRecord::new(BlockKind::Paragraph, InlineTextTree::from_markdown(line)),
+                    // Leading whitespace would round-trip as code block or lazy continuation.
+                    BlockRecord::new(
+                        BlockKind::Paragraph,
+                        InlineTextTree::from_markdown(line.trim_start()),
+                    ),
                 )
             })
             .collect::<Vec<_>>();
@@ -2091,8 +2095,9 @@ impl Editor {
                 let (mut first_title, tail_lines) = if structural {
                     (leading.clone(), lines.clone())
                 } else {
+                    // Leading whitespace would round-trip as code block or lazy list continuation.
                     let mut first_title = leading.clone();
-                    first_title.append_tree(InlineTextTree::from_markdown(&lines[0]));
+                    first_title.append_tree(InlineTextTree::from_markdown(lines[0].trim_start()));
                     (first_title, lines[1..].to_vec())
                 };
                 if tail_lines.is_empty() {
