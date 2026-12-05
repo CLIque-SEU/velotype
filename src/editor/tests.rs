@@ -50,6 +50,139 @@ fn redraw(cx: &mut gpui::VisualTestContext) {
 }
 
 #[gpui::test]
+#[ignore]
+async fn diagnostic_outdent_root_with_children(cx: &mut TestAppContext) {
+    init_editor_test_app(cx);
+    let (editor, cx) = cx.add_window_view(move |_window, cx| {
+        Editor::from_markdown(cx, "+ a\n    + b\n+ c\n".to_string(), None)
+    });
+    editor.update(cx, |editor, cx| {
+        let first = editor.document.first_root().expect("root").clone();
+        first.update(cx, |block, _| block.selected_range = 0..0);
+        editor.focus_block(first.entity_id());
+    });
+    redraw(cx);
+    cx.simulate_keystrokes("shift-tab");
+    redraw(cx);
+    editor.update(cx, |editor, cx| {
+        eprintln!(
+            "=== after shift-tab: {:?}",
+            editor.document.markdown_text(cx)
+        );
+        for (index, visible) in editor.document.visible_blocks().iter().enumerate() {
+            let block = visible.entity.read(cx);
+            eprintln!(
+                "  block[{index}] kind={:?} text={:?} children={}",
+                block.kind(),
+                block.display_text(),
+                block.children.len()
+            );
+        }
+    });
+}
+
+#[gpui::test]
+#[ignore]
+async fn audit_list_operation_matrix(cx: &mut TestAppContext) {
+    init_editor_test_app(cx);
+    let fixtures = [
+        "+ a\n",
+        "- ASD\n",
+        "+ a\n    + b\n",
+        "+ a\n    + b\n        + c\n",
+        "+ a\n    + b\n    + c\n",
+        "+ a\n    + b\n+ c\n",
+        "+ a\n    + b\n\n+ c\n",
+        "+ \n    + \n",
+    ];
+    let carets = ["start", "end"];
+    let targets = ["first", "last"];
+    let actions = ["enter", "tab", "shift-tab", "backspace"];
+    let mut runs = 0;
+    let mut violations = 0;
+    for fixture in fixtures {
+        for target in targets {
+            for caret in carets {
+                for action in actions {
+                    runs += 1;
+                    let markdown = fixture.to_string();
+                    let (editor, cx) = cx.add_window_view(move |_window, cx| {
+                        Editor::from_markdown(cx, markdown, None)
+                    });
+                    editor.update(cx, |editor, cx| {
+                        let blocks = editor.document.visible_blocks();
+                        let entity = match target {
+                            "first" => blocks.first().expect("b").entity.clone(),
+                            _ => blocks.last().expect("b").entity.clone(),
+                        };
+                        let len = entity.read(cx).display_text().len();
+                        let offset = if caret == "end" { len } else { 0 };
+                        entity.update(cx, |block, _| block.selected_range = offset..offset);
+                        editor.focus_block(entity.entity_id());
+                    });
+                    redraw(cx);
+                    let before_texts: Vec<String> = editor.update(cx, |editor, cx| {
+                        editor
+                            .document
+                            .visible_blocks()
+                            .iter()
+                            .map(|v| v.entity.read(cx).display_text().to_string())
+                            .collect()
+                    });
+                    cx.simulate_keystrokes(action);
+                    redraw(cx);
+                    let (after_markdown, after_texts): (String, Vec<String>) =
+                        editor.update(cx, |editor, cx| {
+                            let markdown = editor.document.markdown_text(cx);
+                            let texts = editor
+                                .document
+                                .visible_blocks()
+                                .iter()
+                                .map(|v| v.entity.read(cx).display_text().to_string())
+                                .collect();
+                            (markdown, texts)
+                        });
+                    if after_texts.iter().any(|text| text.contains('\n')) {
+                        violations += 1;
+                        eprintln!(
+                            "VIOLATION[nl-in-item] {fixture:?} {target}/{caret}/{action}: {after_texts:?}"
+                        );
+                    }
+                    let (reparsed, reparsed_cx) = cx.add_window_view(move |_window, cx| {
+                        Editor::from_markdown(cx, after_markdown.clone(), None)
+                    });
+                    let reparse_texts: Vec<String> = reparsed.update(reparsed_cx, |editor, cx| {
+                        editor
+                            .document
+                            .visible_blocks()
+                            .iter()
+                            .map(|v| v.entity.read(cx).display_text().to_string())
+                            .collect()
+                    });
+                    if reparse_texts != after_texts {
+                        violations += 1;
+                        eprintln!(
+                            "VIOLATION[round-trip] {fixture:?} {target}/{caret}/{action}: live {after_texts:?} vs reparse {reparse_texts:?}"
+                        );
+                    }
+                    let before_joined = before_texts.join("");
+                    let after_joined = after_texts.join("");
+                    for word in ["a", "b", "c", "ASD"] {
+                        if before_joined.contains(word) && !after_joined.contains(word) {
+                            violations += 1;
+                            eprintln!(
+                                "VIOLATION[content-loss] {fixture:?} {target}/{caret}/{action}: lost {word:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("AUDIT: {runs} runs, {violations} violations");
+}
+
+#[gpui::test]
 async fn html_badges_keep_loaded_images_across_source_focus_round_trips(cx: &mut TestAppContext) {
     use gpui::http_client::{AsyncBody, FakeHttpClient, Response};
     use std::sync::{Arc, Mutex};
