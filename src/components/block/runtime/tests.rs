@@ -243,6 +243,25 @@ async fn tab_inserts_character_in_code_block(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui::test]
+async fn tab_on_plain_paragraph_caps_indent_at_three_spaces(cx: &mut TestAppContext) {
+    let cx = cx.add_empty_window();
+    let block = cx.new(|cx| Block::with_record(cx, BlockRecord::paragraph("")));
+
+    cx.update(|window, cx| {
+        block.update(cx, |block, block_cx| {
+            block.on_indent_block(&IndentBlock, window, block_cx);
+            block.on_indent_block(&IndentBlock, window, block_cx);
+        });
+    });
+
+    // Four leading spaces would re-parse the paragraph as an indented code block.
+    block.read_with(cx, |block, _cx| {
+        assert_eq!(block.display_text(), "   ");
+        assert_eq!(block.selected_range, 3..3);
+    });
+}
+
 #[test]
 fn expanded_code_cursor_offset_stays_before_closing_backtick() {
     let fragments = vec![InlineFragment {

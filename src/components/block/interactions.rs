@@ -653,7 +653,7 @@ impl Block {
         self.replace_text_in_range(None, "", window, cx);
     }
 
-    /// Indents a list, inserts spaces, or advances to the next table cell.
+    /// Indents a list, code block, or advances to the next table cell.
     pub(crate) fn on_indent_block(
         &mut self,
         _: &IndentBlock,
@@ -668,7 +668,23 @@ impl Block {
             cx.emit(BlockEvent::RequestIndent);
             return;
         }
-        if self.kind() == BlockKind::Paragraph || self.kind().is_code_block() {
+        if self.kind() == BlockKind::Paragraph {
+            // A paragraph line with four leading spaces re-parses as an indented code block.
+            let cursor = self.cursor_offset();
+            let text = self.display_text();
+            let line_start = text[..cursor].rfind('\n').map_or(0, |idx| idx + 1);
+            let prefix = &text[line_start..cursor];
+            if !prefix.trim_start_matches(' ').is_empty() {
+                self.replace_text_in_range(None, "    ", window, cx);
+                return;
+            }
+            let insert = 3usize.saturating_sub(prefix.len());
+            if insert > 0 {
+                self.replace_text_in_range(None, &" ".repeat(insert), window, cx);
+            }
+            return;
+        }
+        if self.kind().is_code_block() {
             self.replace_text_in_range(None, "    ", window, cx);
         }
     }
