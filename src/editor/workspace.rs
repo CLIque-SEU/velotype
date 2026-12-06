@@ -1201,11 +1201,12 @@ fn is_closing_fence(trimmed: &str, marker: char, len: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        WorkspaceSelection, WorkspaceState, WorkspaceTreeKind, build_outline_tree,
-        prune_outline_state, scan_dir_level_with_cap, source_line_start,
+        WorkspaceSelection, WorkspaceState, WorkspaceTreeKind, affected_directories,
+        build_outline_tree, prune_outline_state, scan_dir_level_with_cap, source_line_start,
         workspace_panel_width_for_viewport,
     };
     use std::fs;
+    use std::path::PathBuf;
 
     use crate::components::{BlockKind, Editor};
     use gpui::{AppContext, TestAppContext};

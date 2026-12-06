@@ -2,6 +2,17 @@ name: Build Artifact
 
 on:
   workflow_dispatch:
+    inputs:
+      platform:
+        description: "Platform to build"
+        required: true
+        type: choice
+        default: windows-x64
+        options:
+          - windows-x64
+          - macos-arm64
+          - macos-x64
+          - linux-x64
 
 permissions:
   contents: read
@@ -10,9 +21,29 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build-windows:
-    name: Build Windows x64 exe
-    runs-on: windows-2025
+  build:
+    name: Build (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - platform: windows-x64
+            os: windows-2025
+            artifact: velotype-windows-x64
+            path: target/release/velotype.exe
+          - platform: macos-arm64
+            os: macos-14
+            artifact: velotype-macos-arm64
+            path: target/release/velotype
+          - platform: macos-x64
+            os: macos-13
+            artifact: velotype-macos-x64
+            path: target/release/velotype
+          - platform: linux-x64
+            os: ubuntu-22.04
+            artifact: velotype-linux-x64
+            path: target/release/velotype
+    if: matrix.platform == inputs.platform
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -23,15 +54,27 @@ jobs:
           rustup update stable
           rustup default stable
 
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential pkg-config cmake clang libssl-dev \
+            libfontconfig1-dev libfreetype6-dev \
+            libx11-dev libxcb1-dev libxrandr-dev libxi-dev \
+            libxcursor-dev libxdamage-dev libxfixes-dev libxrender-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libgl1-mesa-dev libvulkan-dev
+
       - name: Cache cargo build
         uses: Swatinem/rust-cache@v2
 
-      - name: Build release exe
+      - name: Build release binary
         run: cargo build --locked --release
 
-      - name: Upload exe artifact
+      - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: velotype-windows-x64
-          path: target/release/velotype.exe
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.path }}
           if-no-files-found: error
