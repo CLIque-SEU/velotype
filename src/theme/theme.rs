@@ -86,6 +86,8 @@ pub struct ThemeColors {
     pub text_h6: Hsla,
     /// Subtle background behind the caret line in source mode.
     pub source_caret_line: Hsla,
+    /// Vertical indent guides for nested lists in source mode.
+    pub source_indent_guide: Hsla,
     /// H1 bottom-border colour.
     pub border_h1: Hsla,
     /// H2 bottom-border colour.
@@ -558,6 +560,8 @@ struct ThemeColorsDe {
     text_h6: Hsla,
     /// Optional caret-line background for source mode.
     source_caret_line: Option<Hsla>,
+    /// Optional vertical indent guides for source mode.
+    source_indent_guide: Option<Hsla>,
     /// Required level-one heading rule color.
     border_h1: Hsla,
     /// Optional level-two heading rule color.
@@ -742,6 +746,9 @@ impl<'de> Deserialize<'de> for ThemeColors {
             source_caret_line: raw
                 .source_caret_line
                 .unwrap_or_else(|| Hsla::from(rgba(0xf0efed0d))),
+            source_indent_guide: raw
+                .source_indent_guide
+                .unwrap_or_else(|| Hsla::from(rgba(0xf0efed1a))),
             border_h1: raw.border_h1,
             border_h2: raw
                 .border_h2
@@ -1329,6 +1336,7 @@ impl Theme {
                 text_h5: Hsla::from(rgba(0xf0efedff)),
                 text_h6: Hsla::from(rgba(0xf0efedff)),
                 source_caret_line: Hsla::from(rgba(0xf0efed0d)),
+                source_indent_guide: Hsla::from(rgba(0xf0efed1a)),
                 border_h1: Hsla::from(rgba(0xe0e0e0ff)),
                 border_h2: Hsla::from(rgba(0xe0e0e0cc)),
                 text_quote: Hsla::from(rgba(0xd1d5dbff)),
@@ -1576,6 +1584,7 @@ impl Theme {
                 text_h5: Hsla::from(rgba(0x111827ff)),
                 text_h6: Hsla::from(rgba(0x111827ff)),
                 source_caret_line: Hsla::from(rgba(0x1118270a)),
+                source_indent_guide: Hsla::from(rgba(0x1118271a)),
                 border_h1: Hsla::from(rgba(0xcbd5e1ff)),
                 border_h2: Hsla::from(rgba(0xdbe3efff)),
                 text_quote: Hsla::from(rgba(0x475569ff)),

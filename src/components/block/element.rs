@@ -1081,6 +1081,8 @@ pub struct PrepaintState {
     source_line_number_cache: Option<(SourceLineNumberKey, Vec<ShapedLine>)>,
     /// Width reserved at the left of the text for source line numbers.
     source_line_number_gutter_width: Pixels,
+    /// Vertical indent guides for nested lists in source mode.
+    indent_guide_quads: Vec<PaintQuad>,
     /// Caret line background quad when source mode highlights the caret row.
     caret_line_quad: Option<PaintQuad>,
     /// Caret quad for a collapsed selection.
@@ -1338,6 +1340,45 @@ impl Element for BlockTextElement {
             None
         };
 
+        // Source mode: merged vertical indent guides, one quad per run of
+        // equally indented consecutive lines. Blank lines continue the run.
+        let indent_guide_quads = if input.is_source_raw_mode() && !lines.is_empty() {
+            let mut quads: Vec<PaintQuad> = Vec::new();
+            let mut guide_runs: Vec<(usize, usize, usize, Pixels)> = Vec::new();
+            let mut running_top = bounds.top();
+            for (line_i, line) in lines.iter().enumerate() {
+                let line_range = caret_ranges.get(line_i).cloned().unwrap_or(0..0);
+                let line_text = input.display_text().get(line_range.clone()).unwrap_or("");
+                let trimmed = line_text.trim_start_matches(' ');
+                let depth = if trimmed.is_empty() {
+                    guide_runs.last().map(|run| run.0).unwrap_or(0)
+                } else {
+                    ((line_text.len() - trimmed.len()) / 4).min(8)
+                };
+                let line_height_total = wrapped_line_height(line, line_height);
+                match guide_runs.last_mut() {
+                    Some(run) if run.0 == depth && run.2 == line_i => run.2 = line_i + 1,
+                    _ => guide_runs.push((depth, line_i, line_i + 1, running_top)),
+                }
+                running_top += line_height_total;
+            }
+            for (depth, start, end, top) in guide_runs.iter().copied().filter(|run| run.0 > 0) {
+                let column = depth * 4;
+                let x = lines[start].unwrapped_layout.x_for_index(column);
+                let height: Pixels = lines[start..end]
+                    .iter()
+                    .map(|line| wrapped_line_height(line, line_height))
+                    .sum();
+                quads.push(fill(
+                    Bounds::new(point(text_bounds.left() + x, top), size(px(1.0), height)),
+                    theme.colors.source_indent_guide,
+                ));
+            }
+            quads
+        } else {
+            Vec::new()
+        };
+
         let cursor_opacity = input.cursor_opacity();
         let cursor_color = {
             let mut c = theme.colors.cursor;
@@ -1439,6 +1480,7 @@ impl Element for BlockTextElement {
             source_line_numbers,
             source_line_number_cache: rebuilt_labels,
             source_line_number_gutter_width,
+            indent_guide_quads,
             caret_line_quad,
             cursor: cursor_quad,
             selection: selection_quads,
@@ -1493,6 +1535,10 @@ impl Element for BlockTextElement {
                 ElementInputHandler::new(text_bounds, self.input.clone()),
                 cx,
             );
+        }
+
+        for guide in prepaint.indent_guide_quads.drain(..) {
+            window.paint_quad(guide);
         }
 
         if let Some(caret_line) = prepaint.caret_line_quad.take() {
