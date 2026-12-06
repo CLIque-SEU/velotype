@@ -188,6 +188,10 @@ pub struct Editor {
     pending_auto_save: bool,
     /// Debounced reload pass for external changes to the open document.
     external_reload_task: Option<Task<()>>,
+    /// Scroll handle of the workspace tree panel.
+    workspace_scroll_handle: ScrollHandle,
+    /// Whether the tree should scroll to reveal the current selection.
+    pending_workspace_reveal: bool,
     /// Image file opened from the sidebar, rendered instead of the blocks.
     image_view: Option<Entity<crate::editor::image_viewer::ImageView>>,
     /// Time of the most recent edit, used to re-arm auto save.
@@ -491,6 +495,8 @@ impl Editor {
             auto_save_task: None,
             pending_auto_save: false,
             external_reload_task: None,
+            workspace_scroll_handle: ScrollHandle::new(),
+            pending_workspace_reveal: false,
             image_view: None,
             last_edit_at,
             edit_epoch: 0,

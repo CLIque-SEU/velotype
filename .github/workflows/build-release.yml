@@ -196,6 +196,13 @@ jobs:
 
           rm -rf dist/pkg
 
+      - name: Generate SHA256SUMS
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          cd dist
+          sha256sum velotype-* > SHA256SUMS
+
       - name: Upload build artifact
         uses: actions/upload-artifact@v7
         with:
@@ -401,17 +408,3 @@ jobs:
             release_args+=(--notes-file "$notes_file")
           fi
           gh release create "${release_args[@]}"
-
-      - name: Dispatch bucket manifest update
-        if: runner.os == 'Linux'
-        env:
-          GH_TOKEN: ${{ secrets.BUCKET_PAT }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
-        run: |
-          set -euo pipefail
-          zipfile="dist/velotype-${RELEASE_TAG}-windows-x86_64.zip"
-          test -f "$zipfile"
-          sha256="$(sha256sum "$zipfile" | cut -d' ' -f1)"
-          gh workflow run update.yml --repo CLIque-SEU/clique-bucket --ref main \
-            -f version="${RELEASE_TAG#v}" -f sha256="$sha256"

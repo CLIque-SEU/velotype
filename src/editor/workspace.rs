@@ -125,6 +125,7 @@ impl Editor {
             self.close_menu_bar(cx);
             self.dismiss_contextual_overlays(cx);
             self.workspace.is_open = true;
+            self.pending_workspace_reveal = true;
             self.sync_workspace_models(cx);
             window.activate_window();
         }
@@ -195,6 +196,49 @@ impl Editor {
         if self.workspace.is_open {
             self.sync_workspace_models(cx);
         }
+    }
+
+    /// Auto-expands the ancestors of the selection and scrolls the tree to it.
+    fn reveal_workspace_selection(&mut self, cx: &mut Context<Self>) {
+        let Some(WorkspaceSelection::File(path)) = self.workspace.selected.clone() else {
+            return;
+        };
+        let Some(root) = self.workspace.root.clone() else {
+            return;
+        };
+
+        // Expand every ancestor directory between the root and the selection.
+        let mut ancestors = Vec::new();
+        let mut dir = path.parent().map(Path::to_path_buf);
+        while let Some(current) = dir {
+            if current == root {
+                break;
+            }
+            ancestors.push(file_node_id(&current));
+            dir = current.parent().map(Path::to_path_buf);
+        }
+        for id in ancestors {
+            if self.workspace.expanded.insert(id.clone()) {
+                self.request_scan_if_unscanned(&id, cx);
+            }
+        }
+
+        let Some(root_tree) = self.workspace.file_tree.as_ref() else {
+            return;
+        };
+        let mut rows = 0usize;
+        if count_rows_before(
+            std::slice::from_ref(root_tree),
+            &file_node_id(&path),
+            &self.workspace.expanded,
+            &mut rows,
+        )
+        .is_none()
+        {
+            return; // The selection is not in the tree (out-of-root document).
+        }
+        let y = px(((rows as f32) - 2.0).max(0.0) * WORKSPACE_NODE_HEIGHT);
+        self.workspace_scroll_handle.set_offset(point(px(0.0), y));
     }
 
     /// Refreshes both file and outline views from current editor state.
@@ -458,6 +502,7 @@ impl Editor {
         self.workspace.session_root = Some(root);
         self.ensure_workspace_drawer_open(cx);
         self.sync_workspace_models(cx);
+        self.pending_workspace_reveal = true;
     }
 
     /// Opens the workspace drawer when it is closed; a no-op when already open.
@@ -528,12 +573,14 @@ impl Editor {
     fn open_workspace_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.image_view = None;
         self.workspace.selected = Some(WorkspaceSelection::File(path.clone()));
+        self.pending_workspace_reveal = true;
         self.request_dropped_markdown_replace(path, window, cx);
     }
 
     /// Selects an image file and renders it in the editor content area.
     fn open_workspace_image(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.workspace.selected = Some(WorkspaceSelection::File(path.clone()));
+        self.pending_workspace_reveal = true;
         window.blur(cx);
         match self.image_view.take() {
             Some(viewer) => {
@@ -561,6 +608,10 @@ impl Editor {
         }
 
         self.sync_workspace_models(cx);
+        if self.pending_workspace_reveal {
+            self.pending_workspace_reveal = false;
+            self.reveal_workspace_selection(cx);
+        }
         let editor = cx.entity().downgrade();
         let c = &theme.colors;
         let d = &theme.dimensions;
@@ -643,6 +694,7 @@ impl Editor {
                         .flex_1()
                         .min_h(px(0.0))
                         .overflow_y_scroll()
+                        .track_scroll(&self.workspace_scroll_handle)
                         .px(px(8.0))
                         .py(px(10.0))
                         .child(body),
@@ -1116,6 +1168,32 @@ fn collect_node_ids(nodes: &[WorkspaceTreeNode], ids: &mut HashSet<String>) {
         ids.insert(node.id.clone());
         collect_node_ids(&node.children, ids);
     }
+}
+
+/// Counts tree rows emitted before the target node, matching the renderer.
+fn count_rows_before(
+    nodes: &[WorkspaceTreeNode],
+    target_id: &str,
+    expanded: &HashSet<String>,
+    rows: &mut usize,
+) -> Option<()> {
+    for node in nodes {
+        if node.id == target_id {
+            return Some(());
+        }
+        *rows += 1;
+        if !expanded.contains(&node.id) {
+            continue;
+        }
+        match &node.kind {
+            WorkspaceTreeKind::Directory(_) if node.unscanned => *rows += 1,
+            _ if !node.children.is_empty() => {
+                count_rows_before(&node.children, target_id, expanded, rows)?;
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Distinguishes heading IDs from file-tree IDs.
