@@ -21,29 +21,49 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  setup:
+    name: Resolve platform
+    runs-on: ubuntu-latest
+    outputs:
+      os: ${{ steps.pick.outputs.os }}
+      artifact: ${{ steps.pick.outputs.artifact }}
+      path: ${{ steps.pick.outputs.path }}
+    steps:
+      - name: Pick platform
+        id: pick
+        shell: bash
+        run: |
+          case "${{ inputs.platform }}" in
+            windows-x64)
+              echo "os=windows-2025" >> "$GITHUB_OUTPUT"
+              echo "artifact=velotype-windows-x64" >> "$GITHUB_OUTPUT"
+              echo "path=target/release/velotype.exe" >> "$GITHUB_OUTPUT"
+              ;;
+            macos-arm64)
+              echo "os=macos-14" >> "$GITHUB_OUTPUT"
+              echo "artifact=velotype-macos-arm64" >> "$GITHUB_OUTPUT"
+              echo "path=target/release/velotype" >> "$GITHUB_OUTPUT"
+              ;;
+            macos-x64)
+              echo "os=macos-13" >> "$GITHUB_OUTPUT"
+              echo "artifact=velotype-macos-x64" >> "$GITHUB_OUTPUT"
+              echo "path=target/release/velotype" >> "$GITHUB_OUTPUT"
+              ;;
+            linux-x64)
+              echo "os=ubuntu-22.04" >> "$GITHUB_OUTPUT"
+              echo "artifact=velotype-linux-x64" >> "$GITHUB_OUTPUT"
+              echo "path=target/release/velotype" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "Unknown platform: ${{ inputs.platform }}" >&2
+              exit 1
+              ;;
+          esac
+
   build:
-    name: Build (${{ matrix.platform }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      matrix:
-        include:
-          - platform: windows-x64
-            os: windows-2025
-            artifact: velotype-windows-x64
-            path: target/release/velotype.exe
-          - platform: macos-arm64
-            os: macos-14
-            artifact: velotype-macos-arm64
-            path: target/release/velotype
-          - platform: macos-x64
-            os: macos-13
-            artifact: velotype-macos-x64
-            path: target/release/velotype
-          - platform: linux-x64
-            os: ubuntu-22.04
-            artifact: velotype-linux-x64
-            path: target/release/velotype
-    if: matrix.platform == inputs.platform
+    name: Build (${{ inputs.platform }})
+    needs: setup
+    runs-on: ${{ fromJSON(needs.setup.outputs.os) }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -75,6 +95,6 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
-          path: ${{ matrix.path }}
+          name: ${{ needs.setup.outputs.artifact }}
+          path: ${{ needs.setup.outputs.path }}
           if-no-files-found: error
