@@ -16,6 +16,7 @@ use crate::theme::Theme;
 const FOLDER_ICON: &str = "icon/workspace/folder.svg";
 /// Asset path for Markdown file nodes.
 const MARKDOWN_ICON: &str = "icon/workspace/markdown.svg";
+const IMAGE_ICON: &str = "icon/workspace/image.svg";
 /// Fraction of viewport width requested by the workspace panel.
 const WORKSPACE_PANEL_TARGET_RATIO: f32 = 0.15;
 /// Lower width bound for the workspace panel, in pixels.
@@ -215,15 +216,18 @@ impl Editor {
         if self.workspace.root == next_root
             && (self.workspace.file_tree.is_some() || self.workspace.file_scan_empty)
         {
-            self.workspace.selected = self
-                .file_path
-                .as_ref()
-                .filter(|path| {
-                    next_root
-                        .as_ref()
-                        .is_some_and(|root| path.starts_with(root))
-                })
-                .map(|path| WorkspaceSelection::File(path.clone()));
+            // An image document holds the selection; skip the file-path refresh.
+            if self.image_view.is_none() {
+                self.workspace.selected = self
+                    .file_path
+                    .as_ref()
+                    .filter(|path| {
+                        next_root
+                            .as_ref()
+                            .is_some_and(|root| path.starts_with(root))
+                    })
+                    .map(|path| WorkspaceSelection::File(path.clone()));
+            }
             return;
         }
 
@@ -522,19 +526,26 @@ impl Editor {
 
     /// Selects a file and routes it through the guarded document replacement flow.
     fn open_workspace_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.image_view = None;
         self.workspace.selected = Some(WorkspaceSelection::File(path.clone()));
         self.request_dropped_markdown_replace(path, window, cx);
     }
 
-    /// Selects an image file and opens it in its own viewer window.
-    fn open_workspace_image(
-        &mut self,
-        path: PathBuf,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Selects an image file and renders it in the editor content area.
+    fn open_workspace_image(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.workspace.selected = Some(WorkspaceSelection::File(path.clone()));
-        crate::editor::image_viewer::ImageView::open_window(cx, &path);
+        window.blur(cx);
+        match self.image_view.take() {
+            Some(viewer) => {
+                viewer.update(cx, |view, _| view.set_image(&path));
+                self.image_view = Some(viewer);
+            }
+            None => {
+                self.image_view =
+                    Some(cx.new(|_| crate::editor::image_viewer::ImageView::new(&path)));
+            }
+        }
+        cx.notify();
     }
 
     /// Renders the active workspace tab when the drawer is open.
@@ -810,6 +821,9 @@ impl Editor {
             (Some(WorkspaceSelection::File(selected)), WorkspaceTreeKind::MarkdownFile(path)) => {
                 selected == path
             }
+            (Some(WorkspaceSelection::File(selected)), WorkspaceTreeKind::ImageFile(path)) => {
+                selected == path
+            }
             (Some(WorkspaceSelection::Outline(selected)), _) => selected == &node.id,
             _ => false,
         };
@@ -829,7 +843,7 @@ impl Editor {
             WorkspaceTreeKind::MarkdownFile(_) => {
                 Some((MARKDOWN_ICON, Hsla::from(rgba(0x2563ebff))))
             }
-            WorkspaceTreeKind::ImageFile(_) => None,
+            WorkspaceTreeKind::ImageFile(_) => Some((IMAGE_ICON, Hsla::from(rgba(0x10b981ff)))),
             WorkspaceTreeKind::Heading { .. } => None,
         };
 

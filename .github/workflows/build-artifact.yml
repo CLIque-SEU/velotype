@@ -63,7 +63,7 @@ jobs:
   build:
     name: Build (${{ inputs.platform }})
     needs: setup
-    runs-on: ${{ fromJSON(needs.setup.outputs.os) }}
+    runs-on: ${{ needs.setup.outputs.os }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6

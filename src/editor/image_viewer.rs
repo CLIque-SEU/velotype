@@ -3,7 +3,6 @@
 use std::path::{Path, PathBuf};
 
 use crate::theme::ThemeManager;
-use crate::window_chrome::velotype_window_options;
 use gpui::*;
 
 const MIN_ZOOM: f32 = 0.1;
@@ -39,41 +38,30 @@ pub struct ImageView {
 }
 
 impl ImageView {
-    /// Opens a viewer window for the image file.
-    pub(crate) fn open_window(cx: &mut App, path: &Path) {
-        let image_size = image_dimensions(path);
-        let bounds = Bounds::centered(None, size(px(960.), px(680.)), cx);
-        let file_label = path
-            .file_name()
-            .map(|name| name.to_string_lossy().to_string())
-            .unwrap_or_else(|| "Image".to_string());
-        let title: SharedString = format!("{file_label} — Image").into();
-        let opened_path = path.to_path_buf();
-        let handle = cx
-            .open_window(
-                velotype_window_options(title, bounds),
-                move |_window, cx| {
-                    cx.new(|_| ImageView {
-                        path: opened_path,
-                        image_size,
-                        zoom_level: 1.0,
-                        pan_offset: Point::default(),
-                        container_bounds: None,
-                        last_mouse_position: None,
-                    })
-                },
-            )
-            .unwrap();
-
-        handle
-            .update(cx, |_view, window, cx| {
-                crate::theme::install_window_appearance_observer(window, cx);
-                window.activate_window();
-            })
-            .ok();
+    /// Creates a viewer for the image file.
+    pub(crate) fn new(path: &Path) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            image_size: image_dimensions(path),
+            zoom_level: 1.0,
+            pan_offset: Point::default(),
+            container_bounds: None,
+            last_mouse_position: None,
+        }
     }
 
-    /// Whether a drag pan is currently in progress.
+    /// Points the viewer at a new image, re-fitting on the next frame.
+    pub(crate) fn set_image(&mut self, path: &Path) {
+        self.path = path.to_path_buf();
+        self.image_size = image_dimensions(path);
+        self.container_bounds = None;
+        self.pan_offset = Point::default();
+    }
+
+    /// Receives the content-area bounds measured by the parent canvas.
+    pub(crate) fn set_container_bounds(&mut self, bounds: Bounds<Pixels>) {
+        self.container_bounds = Some(bounds);
+    }
     fn is_dragging(&self) -> bool {
         self.last_mouse_position.is_some()
     }
@@ -202,25 +190,30 @@ impl ImageView {
 impl Render for ImageView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<ThemeManager>().current_arc();
-        let viewport = window.viewport_size();
-        let bounds = Bounds::new(Point::default(), viewport);
-        let viewport_width = f32::from(viewport.width);
-        let viewport_height = f32::from(viewport.height);
+        // The parent canvas measures the content area; fall back to the
+        // viewport before the first measurement lands.
+        let bounds = self
+            .container_bounds
+            .unwrap_or_else(|| Bounds::new(Point::default(), window.viewport_size()));
+        let container_width = f32::from(bounds.size.width);
+        let container_height = f32::from(bounds.size.height);
 
-        // First frame: fit the image inside the container without upscaling.
-        let first_layout = self.container_bounds.is_none();
-        if first_layout {
-            self.container_bounds = Some(bounds);
-            self.zoom_level = self.fit_zoom(bounds);
+        // First arrival of real bounds: fit the image inside the container
+        // without upscaling. Later resizes keep the zoom (Zed parity).
+        if self.image_size.is_some() && self.zoom_level == 1.0 && self.container_bounds.is_some() {
+            let fit = self.fit_zoom(bounds);
+            if fit < 1.0 {
+                self.zoom_level = fit;
+            }
         }
 
         let (image_width, image_height) = self.image_size.unwrap_or((0.0, 0.0));
         let scaled_width = px(image_width * self.zoom_level);
         let scaled_height = px(image_height * self.zoom_level);
         let left =
-            px((viewport_width - f32::from(scaled_width)) / 2.0 + f32::from(self.pan_offset.x));
+            px((container_width - f32::from(scaled_width)) / 2.0 + f32::from(self.pan_offset.x));
         let top =
-            px((viewport_height - f32::from(scaled_height)) / 2.0 + f32::from(self.pan_offset.y));
+            px((container_height - f32::from(scaled_height)) / 2.0 + f32::from(self.pan_offset.y));
 
         div()
             .id("image-viewer-root")
@@ -250,11 +243,10 @@ impl Render for ImageView {
                     .h(scaled_height)
                     .border_1()
                     .border_color(theme.colors.border_h2)
-                    .child(
-                        div()
-                            .size_full()
-                            .bg(checkerboard(hsla(0.0, 0.0, 0.35, 1.0), 8.0)),
-                    )
+                    .child(div().size_full().bg(checkerboard(
+                        theme.colors.dialog_muted,
+                        (8.0 * self.zoom_level).max(2.0),
+                    )))
                     .child(img(self.path.clone()).size_full()),
             )
             .child(

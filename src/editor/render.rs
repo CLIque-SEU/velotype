@@ -2063,16 +2063,40 @@ impl Render for Editor {
             scroll_content
         };
 
-        let content_area = div()
-            .id("editor-scroll")
-            .w_full()
-            .h_full()
-            .flex_1()
-            .min_w(px(0.0))
-            .bg(theme.colors.editor_background)
-            .relative()
-            .font(FontSettings::body_font(cx))
-            .child(scroll_content);
+        let content_area = if let Some(image_view) = self.image_view.clone() {
+            // An image document renders the viewer in the content area. The
+            // canvas measures the area for the viewer's fit computation.
+            let measure_view = image_view.clone();
+            let measure = canvas(
+                move |bounds: Bounds<Pixels>, _window: &mut Window, cx: &mut App| {
+                    measure_view.update(cx, |view, _| view.set_container_bounds(bounds));
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full();
+            div()
+                .id("image-document-area")
+                .w_full()
+                .h_full()
+                .flex_1()
+                .min_w(px(0.0))
+                .bg(theme.colors.editor_background)
+                .relative()
+                .child(measure)
+                .child(image_view)
+        } else {
+            div()
+                .id("editor-scroll")
+                .w_full()
+                .h_full()
+                .flex_1()
+                .min_w(px(0.0))
+                .bg(theme.colors.editor_background)
+                .relative()
+                .font(FontSettings::body_font(cx))
+                .child(scroll_content)
+        };
 
         let content_area = if show_custom_scrollbar {
             let scrollbar_editor = editor.clone();

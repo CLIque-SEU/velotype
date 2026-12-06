@@ -188,6 +188,8 @@ pub struct Editor {
     pending_auto_save: bool,
     /// Debounced reload pass for external changes to the open document.
     external_reload_task: Option<Task<()>>,
+    /// Image file opened from the sidebar, rendered instead of the blocks.
+    image_view: Option<Entity<crate::editor::image_viewer::ImageView>>,
     /// Time of the most recent edit, used to re-arm auto save.
     last_edit_at: Instant,
     /// Bumped on every edit so finished background writes can detect staleness.
@@ -489,6 +491,7 @@ impl Editor {
             auto_save_task: None,
             pending_auto_save: false,
             external_reload_task: None,
+            image_view: None,
             last_edit_at,
             edit_epoch: 0,
             auto_save_writing: false,

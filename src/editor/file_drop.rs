@@ -92,6 +92,7 @@ impl Editor {
         file_path: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) {
+        self.image_view = None;
         let normalized = markdown.replace("\r\n", "\n").replace('\r', "\n");
         let mut roots = Self::build_root_blocks_from_markdown(cx, &normalized);
         if roots.is_empty() {

@@ -78,6 +78,9 @@ impl AssetSource for VelotypeAssets {
             "icon/workspace/markdown.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
                 "../assets/icon/workspace/markdown.svg"
             )))),
+            "icon/workspace/image.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/icon/workspace/image.svg"
+            )))),
             "icon/titlebar/chrome-close.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
                 "../assets/icon/titlebar/chrome-close.svg"
             )))),
