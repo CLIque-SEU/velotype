@@ -418,7 +418,18 @@ impl Editor {
     /// tree (re-hooking the watcher and rescanning the first level).
     pub(crate) fn set_session_root(&mut self, root: PathBuf, cx: &mut Context<Self>) {
         self.workspace.session_root = Some(root);
+        self.ensure_workspace_drawer_open(cx);
         self.sync_workspace_models(cx);
+    }
+
+    /// Opens the workspace drawer when it is closed; a no-op when already open.
+    pub(crate) fn ensure_workspace_drawer_open(&mut self, cx: &mut Context<Self>) {
+        if self.workspace.is_open {
+            return;
+        }
+        self.workspace.is_open = true;
+        self.sync_workspace_models(cx);
+        cx.notify();
     }
 
     /// Selects an outline heading and moves editor focus to its source line.
