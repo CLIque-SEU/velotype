@@ -243,10 +243,6 @@ impl Render for ImageView {
                     .h(scaled_height)
                     .border_1()
                     .border_color(theme.colors.border_h2)
-                    .child(div().size_full().bg(checkerboard(
-                        theme.colors.dialog_muted,
-                        (8.0 * self.zoom_level).max(2.0),
-                    )))
                     .child(img(self.path.clone()).size_full()),
             )
             .child(
