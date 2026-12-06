@@ -258,13 +258,34 @@ fn build_markdown_source_text_runs(
 
         let mut font = base_run.font.clone();
         let mut run_color = base_run.color;
+        let mut is_struck = false;
         match active_class {
-            // Heading content: bold in the H2 heading colour carries structure.
+            // Heading content: bold in the H2 heading colour — size cannot
+            // change per run, so weight carries the structure.
             Some(CodeHighlightClass::Type) => {
                 if font.weight < FontWeight::BOLD {
                     font.weight = FontWeight::BOLD;
                 }
                 run_color = colors.text_h2;
+            }
+            // ATX headings map per level to the themed heading colours.
+            Some(CodeHighlightClass::Heading1) => {
+                if font.weight < FontWeight::BOLD {
+                    font.weight = FontWeight::BOLD;
+                }
+                run_color = colors.text_h1;
+            }
+            Some(CodeHighlightClass::Heading2) => {
+                if font.weight < FontWeight::BOLD {
+                    font.weight = FontWeight::BOLD;
+                }
+                run_color = colors.text_h2;
+            }
+            Some(CodeHighlightClass::Heading3) => {
+                if font.weight < FontWeight::BOLD {
+                    font.weight = FontWeight::BOLD;
+                }
+                run_color = colors.text_h3;
             }
             // Fenced content and code spans.
             Some(CodeHighlightClass::String) => {
@@ -273,6 +294,17 @@ fn build_markdown_source_text_runs(
             // Markers use the link colour; punctuation would blend into body text.
             Some(CodeHighlightClass::Punctuation) => {
                 run_color = colors.text_link;
+            }
+            Some(CodeHighlightClass::StrongEmphasis) => {
+                if font.weight < FontWeight::BOLD {
+                    font.weight = FontWeight::BOLD;
+                }
+            }
+            Some(CodeHighlightClass::Emphasis) => {
+                font.style = FontStyle::Italic;
+            }
+            Some(CodeHighlightClass::Strikethrough) => {
+                is_struck = true;
             }
             _ => {}
         }
@@ -289,7 +321,10 @@ fn build_markdown_source_text_runs(
             color: run_color,
             background_color: base_run.background_color,
             underline,
-            strikethrough: None,
+            strikethrough: is_struck.then_some(StrikethroughStyle {
+                color: Some(run_color),
+                thickness: underline_thickness,
+            }),
         });
     }
 
@@ -517,7 +552,29 @@ pub(super) fn cursor_bounds_for_offset(
     cursor_width: Pixels,
 ) -> Option<Bounds<Pixels>> {
     let ranges = hard_line_ranges(text);
-    let (line_idx, offset_in_line) = line_index_for_offset(&ranges, offset);
+    cursor_bounds_for_offset_with_ranges(
+        lines,
+        bounds,
+        line_height,
+        &ranges,
+        offset,
+        align,
+        cursor_width,
+    )
+}
+
+/// Like [`cursor_bounds_for_offset`] but reuses hard-line ranges the caller
+/// already computed, so one frame pays the full-text scan only once.
+pub(super) fn cursor_bounds_for_offset_with_ranges(
+    lines: &[WrappedLine],
+    bounds: Bounds<Pixels>,
+    line_height: Pixels,
+    ranges: &[Range<usize>],
+    offset: usize,
+    align: TextAlign,
+    cursor_width: Pixels,
+) -> Option<Bounds<Pixels>> {
+    let (line_idx, offset_in_line) = line_index_for_offset(ranges, offset);
     let layout = lines.get(line_idx)?;
     let origin_x = aligned_line_left(layout, bounds, align);
     let cursor_pos = position_for_offset(layout, offset_in_line, line_height, true)?;
@@ -1024,6 +1081,10 @@ pub struct PrepaintState {
     source_line_number_cache: Option<(SourceLineNumberKey, Vec<ShapedLine>)>,
     /// Width reserved at the left of the text for source line numbers.
     source_line_number_gutter_width: Pixels,
+    /// Vertical indent guides for nested lists in source mode.
+    indent_guide_quads: Vec<PaintQuad>,
+    /// Caret line background quad when source mode highlights the caret row.
+    caret_line_quad: Option<PaintQuad>,
     /// Caret quad for a collapsed selection.
     cursor: Option<PaintQuad>,
     /// Selection quads split at wrapped-row boundaries.
@@ -1258,6 +1319,66 @@ impl Element for BlockTextElement {
             Vec::new()
         };
 
+        // Source mode: a subtle background bar behind the caret's whole line.
+        // The hard-line scan is shared with the caret quad below so the frame
+        // pays the full-text walk only once.
+        let caret_ranges = hard_line_ranges(input.display_text());
+        let (caret_line_idx, _) = line_index_for_offset(&caret_ranges, cursor);
+        let caret_line_quad = if input.is_source_raw_mode() && focused && !lines.is_empty() {
+            let line_top = bounds.top() + wrapped_line_top(&lines, line_height, caret_line_idx);
+            Some(fill(
+                Bounds::new(
+                    point(text_bounds.left(), line_top),
+                    size(
+                        text_bounds.size.width,
+                        wrapped_line_height(&lines[caret_line_idx], line_height),
+                    ),
+                ),
+                theme.colors.source_caret_line,
+            ))
+        } else {
+            None
+        };
+
+        // Source mode: merged vertical indent guides, one quad per run of
+        // equally indented consecutive lines. Blank lines continue the run.
+        let indent_guide_quads = if input.is_source_raw_mode() && !lines.is_empty() {
+            let mut quads: Vec<PaintQuad> = Vec::new();
+            let mut guide_runs: Vec<(usize, usize, usize, Pixels)> = Vec::new();
+            let mut running_top = bounds.top();
+            for (line_i, line) in lines.iter().enumerate() {
+                let line_range = caret_ranges.get(line_i).cloned().unwrap_or(0..0);
+                let line_text = input.display_text().get(line_range.clone()).unwrap_or("");
+                let trimmed = line_text.trim_start_matches(' ');
+                let depth = if trimmed.is_empty() {
+                    guide_runs.last().map(|run| run.0).unwrap_or(0)
+                } else {
+                    ((line_text.len() - trimmed.len()) / 4).min(8)
+                };
+                let line_height_total = wrapped_line_height(line, line_height);
+                match guide_runs.last_mut() {
+                    Some(run) if run.0 == depth && run.2 == line_i => run.2 = line_i + 1,
+                    _ => guide_runs.push((depth, line_i, line_i + 1, running_top)),
+                }
+                running_top += line_height_total;
+            }
+            for (depth, start, end, top) in guide_runs.iter().copied().filter(|run| run.0 > 0) {
+                let column = depth * 4;
+                let x = lines[start].unwrapped_layout.x_for_index(column);
+                let height: Pixels = lines[start..end]
+                    .iter()
+                    .map(|line| wrapped_line_height(line, line_height))
+                    .sum();
+                quads.push(fill(
+                    Bounds::new(point(text_bounds.left() + x, top), size(px(1.0), height)),
+                    theme.colors.source_indent_guide,
+                ));
+            }
+            quads
+        } else {
+            Vec::new()
+        };
+
         let cursor_opacity = input.cursor_opacity();
         let cursor_color = {
             let mut c = theme.colors.cursor;
@@ -1289,14 +1410,13 @@ impl Element for BlockTextElement {
                     )
                 } else if selected_range.is_empty() {
                     // No selection: just draw the cursor
-                    let text = input.display_text();
                     (
                         vec![],
-                        cursor_bounds_for_offset(
+                        cursor_bounds_for_offset_with_ranges(
                             &lines,
                             text_bounds,
                             line_height,
-                            text,
+                            &caret_ranges,
                             cursor,
                             text_align,
                             px(cursor_width),
@@ -1360,6 +1480,8 @@ impl Element for BlockTextElement {
             source_line_numbers,
             source_line_number_cache: rebuilt_labels,
             source_line_number_gutter_width,
+            indent_guide_quads,
+            caret_line_quad,
             cursor: cursor_quad,
             selection: selection_quads,
             code_backgrounds: code_quads,
@@ -1413,6 +1535,14 @@ impl Element for BlockTextElement {
                 ElementInputHandler::new(text_bounds, self.input.clone()),
                 cx,
             );
+        }
+
+        for guide in prepaint.indent_guide_quads.drain(..) {
+            window.paint_quad(guide);
+        }
+
+        if let Some(caret_line) = prepaint.caret_line_quad.take() {
+            window.paint_quad(caret_line);
         }
 
         // Paint code backgrounds behind text.
