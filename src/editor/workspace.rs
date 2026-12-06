@@ -195,7 +195,7 @@ impl Editor {
     }
 
     /// Refreshes both file and outline views from current editor state.
-    fn sync_workspace_models(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn sync_workspace_models(&mut self, cx: &mut Context<Self>) {
         self.sync_workspace_file_tree(cx);
         self.sync_workspace_outline(cx, None);
     }
@@ -270,8 +270,8 @@ impl Editor {
         let watcher_result =
             notify::recommended_watcher(move |event: Result<notify::Event, notify::Error>| {
                 let Ok(event) = event else { return };
-                for dir in affected_directories(&event.paths) {
-                    let _ = sender.unbounded_send(dir);
+                for path in event.paths {
+                    let _ = sender.unbounded_send(path);
                 }
             });
         let mut watcher = match watcher_result {
@@ -291,8 +291,17 @@ impl Editor {
 
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let mut receiver = receiver;
-            while let Some(dir) = receiver.next().await {
+            while let Some(path) = receiver.next().await {
                 let _ = this.update(cx, |editor, cx| {
+                    // The open document changes externally: reload its content.
+                    if editor.file_path.as_deref() == Some(path.as_path()) {
+                        editor.on_open_file_changed(cx);
+                    }
+
+                    let dir = match path.parent() {
+                        Some(dir) => dir.to_path_buf(),
+                        None => return,
+                    };
                     let node_id = file_node_id(&dir);
                     if find_workspace_node_mut(editor.workspace.file_tree.as_mut(), &node_id)
                         .is_some()
@@ -1011,16 +1020,6 @@ fn file_node_id(path: &Path) -> String {
     format!("file:{}", path.to_string_lossy())
 }
 
-/// Returns the parent directory of each changed path, deduplicated.
-fn affected_directories(paths: &[PathBuf]) -> Vec<PathBuf> {
-    paths
-        .iter()
-        .filter_map(|path| path.parent().map(Path::to_path_buf))
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect()
-}
-
 /// Finds a file-tree node by ID, searching the root subtree.
 fn find_workspace_node_mut<'a>(
     root: Option<&'a mut WorkspaceTreeNode>,
@@ -1174,8 +1173,8 @@ fn is_closing_fence(trimmed: &str, marker: char, len: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        WorkspaceSelection, WorkspaceState, WorkspaceTreeKind, affected_directories,
-        build_outline_tree, prune_outline_state, scan_dir_level_with_cap, source_line_start,
+        WorkspaceSelection, WorkspaceState, WorkspaceTreeKind, build_outline_tree,
+        prune_outline_state, scan_dir_level_with_cap, source_line_start,
         workspace_panel_width_for_viewport,
     };
     use std::fs;
@@ -1266,22 +1265,6 @@ mod tests {
         assert!(scan.children.is_empty());
 
         let _ = fs::remove_file(file);
-    }
-
-    #[test]
-    fn affected_directories_extracts_unique_parents() {
-        let paths = vec![
-            PathBuf::from("/vault/a.md"),
-            PathBuf::from("/vault/sub/b.md"),
-            PathBuf::from("/vault/sub/c.md"),
-        ];
-
-        let mut dirs = affected_directories(&paths);
-        dirs.sort();
-        assert_eq!(
-            dirs,
-            vec![PathBuf::from("/vault"), PathBuf::from("/vault/sub")]
-        );
     }
 
     #[test]
