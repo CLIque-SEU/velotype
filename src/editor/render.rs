@@ -1616,7 +1616,14 @@ impl Render for Editor {
         self.sync_window_title(window, &strings);
 
         let d = &theme.dimensions;
-        let visible_blocks = self.document.visible_blocks().to_vec();
+        // Image documents render the viewer instead of the block pipeline;
+        // skip the per-frame block walks and outline serialization entirely.
+        let image_mode = self.image_view.is_some();
+        let visible_blocks = if image_mode {
+            Vec::new()
+        } else {
+            self.document.visible_blocks().to_vec()
+        };
         let editor = cx.entity().downgrade();
         let has_menus = cx
             .get_menus()

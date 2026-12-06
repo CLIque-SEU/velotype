@@ -244,7 +244,10 @@ impl Editor {
     /// Refreshes both file and outline views from current editor state.
     pub(super) fn sync_workspace_models(&mut self, cx: &mut Context<Self>) {
         self.sync_workspace_file_tree(cx);
-        self.sync_workspace_outline(cx, None);
+        // Image documents have no headings; skip the outline serialization.
+        if self.image_view.is_none() {
+            self.sync_workspace_outline(cx, None);
+        }
     }
 
     /// Ensures a root node exists and starts its lazy background scan.
@@ -573,14 +576,12 @@ impl Editor {
     fn open_workspace_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.image_view = None;
         self.workspace.selected = Some(WorkspaceSelection::File(path.clone()));
-        self.pending_workspace_reveal = true;
         self.request_dropped_markdown_replace(path, window, cx);
     }
 
     /// Selects an image file and renders it in the editor content area.
     fn open_workspace_image(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.workspace.selected = Some(WorkspaceSelection::File(path.clone()));
-        self.pending_workspace_reveal = true;
         window.blur(cx);
         match self.image_view.take() {
             Some(viewer) => {
