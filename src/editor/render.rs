@@ -529,6 +529,33 @@ impl Editor {
         }
     }
 
+    /// Executes a queued auto save during render synchronization once editing
+    /// has been idle for the full delay; otherwise reschedules the timer.
+    fn sync_auto_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.pending_auto_save {
+            return;
+        }
+        if cx
+            .background_executor()
+            .now()
+            .duration_since(self.last_edit_at)
+            < Self::AUTO_SAVE_DELAY
+        {
+            if self.auto_save_task.is_none() {
+                self.schedule_auto_save(cx);
+            }
+            return;
+        }
+        self.pending_auto_save = false;
+        if self.document_dirty
+            && !self.update_save_prompt_active
+            && !self.show_unsaved_changes_dialog
+            && !self.show_drop_replace_dialog
+        {
+            self.fire_auto_save(window, cx);
+        }
+    }
+
     /// Prompts before opening a queued link target.
     fn sync_pending_open_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(link) = self.pending_open_link.take() else {
@@ -1569,6 +1596,7 @@ impl Render for Editor {
         self.last_selection_snapshot = self.capture_source_selection_snapshot(cx);
         self.sync_pending_save(window, cx);
         self.sync_pending_save_as(window, cx);
+        self.sync_auto_save(window, cx);
         self.sync_pending_open_link(window, cx);
         self.sync_pending_image_paste_prompt(window, cx);
         self.sync_window_edited_state(window);

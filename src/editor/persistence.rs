@@ -79,14 +79,21 @@ impl Editor {
     }
 
     /// Records the saved path, clears dirty/close state, and refreshes workspace metadata.
-    pub(super) fn apply_successful_save(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    /// `saved_text` is the exact serialized text written to disk when the caller has it.
+    pub(super) fn apply_successful_save(
+        &mut self,
+        path: PathBuf,
+        saved_text: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let path_changed = self.file_path.as_ref() != Some(&path);
         self.file_path = Some(path);
         self.document_dirty = false;
         self.pending_window_edited = false;
         self.pending_window_title_refresh = true;
         self.pending_close_after_save = false;
         self.close_dialog_restore_focus = None;
-        self.sync_workspace_after_document_path_change(cx);
+        self.sync_workspace_after_document_path_change(path_changed, saved_text, cx);
         cx.notify();
     }
 
@@ -98,9 +105,9 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> bool {
         let markdown = self.serialized_document_text(cx);
-        match std::fs::write(path, markdown) {
+        match std::fs::write(path, &markdown) {
             Ok(_) => {
-                self.apply_successful_save(path.to_path_buf(), cx);
+                self.apply_successful_save(path.to_path_buf(), Some(&markdown), cx);
                 window.set_window_edited(false);
                 true
             }
@@ -118,6 +125,81 @@ impl Editor {
                 false
             }
         }
+    }
+
+    /// Schedules an idle-debounced auto save. The timer only defers the request;
+    /// the render pass performs the idle re-check and the actual write.
+    pub(super) fn schedule_auto_save(&mut self, cx: &mut Context<Self>) {
+        if self.file_path.is_none() || !crate::config::EditorSettings::auto_save(cx) {
+            return;
+        }
+
+        self.auto_save_task = Some(cx.spawn(
+            async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+                cx.background_executor().timer(Self::AUTO_SAVE_DELAY).await;
+                let _ = this.update(cx, |editor, cx| {
+                    editor.auto_save_task = None;
+                    editor.pending_auto_save = true;
+                    cx.notify();
+                });
+            },
+        ));
+    }
+
+    /// Serializes on the main thread, writes off the UI thread, and applies the
+    /// result only when the document epoch and path still match the capture.
+    /// Discarded results leave the document dirty for the next idle cycle.
+    pub(super) fn fire_auto_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.auto_save_writing {
+            self.schedule_auto_save(cx);
+            return;
+        }
+        let Some(path) = self.file_path.clone() else {
+            return;
+        };
+
+        let markdown = self.serialized_document_text(cx);
+        let epoch = self.edit_epoch;
+        self.auto_save_writing = true;
+        let handle = window.window_handle();
+        let weak_editor = cx.entity().downgrade();
+        let write_task = cx.background_executor().spawn({
+            let path = path.clone();
+            let markdown = markdown.clone();
+            async move { std::fs::write(&path, &markdown) }
+        });
+        cx.spawn(async move |_: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let result = write_task.await;
+            let _ = cx.update_window(handle, move |_, window, cx| {
+                let _ = weak_editor.update(cx, |editor, cx| {
+                    editor.auto_save_writing = false;
+                    if editor.edit_epoch != epoch
+                        || editor.file_path.as_deref() != Some(path.as_path())
+                    {
+                        return;
+                    }
+                    match result {
+                        Ok(_) => {
+                            editor.apply_successful_save(path, Some(&markdown), cx);
+                            window.set_window_edited(false);
+                        }
+                        Err(err) => {
+                            let detail = err.to_string();
+                            let strings = cx.global::<I18nManager>().strings().clone();
+                            let buttons = [strings.info_dialog_ok.as_str()];
+                            let _ = window.prompt(
+                                PromptLevel::Critical,
+                                &strings.save_failed_title,
+                                Some(&detail),
+                                &buttons,
+                                cx,
+                            );
+                        }
+                    }
+                });
+            });
+        })
+        .detach();
     }
 
     /// Captures document text before prompting, then writes it to the chosen path.
@@ -196,7 +278,7 @@ impl Editor {
 
             let path_for_state = path.clone();
             let _ = weak_editor.update(cx, move |this, cx| {
-                this.apply_successful_save(path_for_state, cx);
+                this.apply_successful_save(path_for_state, None, cx);
             });
             let _ = cx.update_window(
                 window_handle,

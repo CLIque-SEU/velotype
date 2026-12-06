@@ -109,6 +109,7 @@ impl Editor {
         self.rebuild_image_runtimes(cx);
 
         self.document_dirty = false;
+        self.edit_epoch += 1;
         self.pending_window_edited = false;
         self.pending_window_title_refresh = true;
         self.pending_save = false;
@@ -139,7 +140,7 @@ impl Editor {
         self.last_stable_source_text = normalized;
         self.history_restore_in_progress = false;
         self.refresh_stable_document_snapshot(cx);
-        self.sync_workspace_after_document_path_change(cx);
+        self.sync_workspace_after_document_path_change(true, None, cx);
         cx.notify();
     }
 
@@ -319,7 +320,7 @@ impl Editor {
 
             let saved_path = save_path.clone();
             let replace_result = weak_editor.update(cx, move |this, cx| {
-                this.apply_successful_save(saved_path, cx);
+                this.apply_successful_save(saved_path, None, cx);
                 this.pending_drop_replace_path = Some(drop_path);
                 this.replace_after_successful_save_async(cx)
             });
