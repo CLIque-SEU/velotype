@@ -168,6 +168,8 @@ pub(crate) struct AppPreferences {
     pub(crate) image_paste_fallback: ImagePasteBehavior,
     /// User-supplied loopback PicGo Server address.
     pub(crate) picgo_server_url: String,
+    /// Whether edited documents save themselves to disk after a short pause.
+    pub(crate) auto_save: bool,
     /// Whether new stable releases may be downloaded automatically after startup checks.
     pub(crate) auto_download_updates: bool,
     /// Command identifiers mapped to user-supplied shortcut lists.
@@ -189,6 +191,7 @@ impl Default for AppPreferences {
             image_paste_behavior: ImagePasteBehavior::None,
             image_paste_fallback: ImagePasteBehavior::None,
             picgo_server_url: DEFAULT_PICGO_SERVER_URL.into(),
+            auto_save: true,
             auto_download_updates: false,
             keybindings: BTreeMap::new(),
             status_bar: StatusBarPreferences::default(),
@@ -217,6 +220,8 @@ struct StatusBarSettings {
 pub struct EditorSettings {
     /// Whether native tables style their top row as a header.
     show_table_headers: bool,
+    /// Whether edited documents save themselves after a short pause.
+    auto_save: bool,
     /// Status bar flags mirrored from persisted preferences.
     status_bar_settings: StatusBarSettings,
 }
@@ -226,17 +231,25 @@ impl Global for EditorSettings {}
 impl EditorSettings {
     /// Installs table styling and status bar flags, defaulting unreadable bar settings.
     pub fn init(cx: &mut App, show_table_headers: bool) {
-        let status_bar = read_app_preferences()
-            .ok()
-            .map(|p| p.status_bar)
-            .unwrap_or_default();
-        Self::set_global(cx, show_table_headers, &status_bar);
+        let preferences = read_app_preferences().unwrap_or_default();
+        Self::set_global(
+            cx,
+            show_table_headers,
+            preferences.auto_save,
+            &preferences.status_bar,
+        );
     }
 
     /// Replaces the runtime flags without reading or writing preferences.
-    fn set_global(cx: &mut App, show_table_headers: bool, status_bar: &StatusBarPreferences) {
+    fn set_global(
+        cx: &mut App,
+        show_table_headers: bool,
+        auto_save: bool,
+        status_bar: &StatusBarPreferences,
+    ) {
         cx.set_global(Self {
             show_table_headers,
+            auto_save,
             status_bar_settings: StatusBarSettings {
                 status_bar_enabled: status_bar.enabled,
                 status_bar_show_word_count: status_bar.show_word_count,
@@ -255,8 +268,17 @@ impl EditorSettings {
             .unwrap_or(true)
     }
 
+    /// Whether edited documents save themselves. Defaults to `true` when
+    /// the global has not been installed (e.g. in unit tests).
+    pub fn auto_save(cx: &App) -> bool {
+        cx.try_global::<Self>()
+            .map(|settings| settings.auto_save)
+            .unwrap_or(true)
+    }
+
     /// Updates table styling immediately and attempts to persist it, logging failures.
     pub fn set_show_table_headers(cx: &mut App, show_table_headers: bool) {
+        let auto_save = Self::auto_save(cx);
         let status_bar = cx
             .try_global::<Self>()
             .map(|s| StatusBarPreferences {
@@ -268,7 +290,7 @@ impl EditorSettings {
                 custom_buttons: Vec::new(),
             })
             .unwrap_or_default();
-        Self::set_global(cx, show_table_headers, &status_bar);
+        Self::set_global(cx, show_table_headers, auto_save, &status_bar);
         match read_app_preferences() {
             Ok(mut preferences) => {
                 preferences.show_table_headers = show_table_headers;
@@ -356,6 +378,8 @@ struct StartupPreferencesFile {
 struct EditorPreferencesFile {
     /// Whether to style the first table row as a header.
     show_table_headers: bool,
+    /// Whether edited documents save themselves after a short pause.
+    auto_save: bool,
     /// Serialized clipboard image storage policy.
     image_paste_behavior: String,
     /// Persisted local fallback policy for PicGo failures.
@@ -425,6 +449,7 @@ impl From<&AppPreferences> for PreferencesFile {
             },
             editor: EditorPreferencesFile {
                 show_table_headers: value.show_table_headers,
+                auto_save: value.auto_save,
                 image_paste_behavior: value.image_paste_behavior.as_str().into(),
                 image_paste_fallback: value.image_paste_fallback.local_only().as_str().into(),
                 picgo_server_url: value.picgo_server_url.clone(),
@@ -520,6 +545,11 @@ fn app_preferences_from_toml_value(
     let show_table_headers = value
         .get("editor")
         .and_then(|editor| editor.get("show_table_headers"))
+        .and_then(|value| value.as_bool())
+        .unwrap_or(true);
+    let auto_save = value
+        .get("editor")
+        .and_then(|editor| editor.get("auto_save"))
         .and_then(|value| value.as_bool())
         .unwrap_or(true);
     let image_paste_behavior = value
@@ -619,6 +649,7 @@ fn app_preferences_from_toml_value(
         default_language_id,
         default_theme_id,
         show_table_headers,
+        auto_save,
         image_paste_behavior,
         image_paste_fallback,
         picgo_server_url,
@@ -771,6 +802,7 @@ pub(crate) fn save_preferences_from_window(
     image_paste_fallback: ImagePasteBehavior,
     picgo_server_url: &str,
     auto_download_updates: bool,
+    auto_save: bool,
     keybindings: BTreeMap<String, Vec<String>>,
     status_bar: &StatusBarPreferences,
     fonts: &FontPreferences,
@@ -783,6 +815,7 @@ pub(crate) fn save_preferences_from_window(
         image_paste_fallback,
         picgo_server_url,
         auto_download_updates,
+        auto_save,
         keybindings,
         status_bar,
         fonts,
@@ -798,6 +831,7 @@ fn save_preferences_from_window_with_dirs(
     image_paste_fallback: ImagePasteBehavior,
     picgo_server_url: &str,
     auto_download_updates: bool,
+    auto_save: bool,
     keybindings: BTreeMap<String, Vec<String>>,
     status_bar: &StatusBarPreferences,
     fonts: &FontPreferences,
@@ -811,6 +845,7 @@ fn save_preferences_from_window_with_dirs(
     preferences.image_paste_fallback = image_paste_fallback.local_only();
     preferences.picgo_server_url = picgo_server_url.to_string();
     preferences.auto_download_updates = auto_download_updates;
+    preferences.auto_save = auto_save;
     preferences.keybindings = normalize_shortcut_config(&keybindings);
     preferences.status_bar = status_bar.clone();
     preferences.fonts = fonts.clone();
@@ -883,6 +918,9 @@ pub(crate) struct PreferencesWindow {
     /// Draft automatic download policy and its last saved value.
     auto_download_updates: bool,
     saved_auto_download_updates: bool,
+    /// Draft auto save policy and its last saved value.
+    auto_save: bool,
+    saved_auto_save: bool,
     /// Effective OS association state, independent of the unsaved preference draft.
     file_associations: FileAssociationStatus,
     /// Keeps the current check alive without doing OS work during rendering.
@@ -1065,6 +1103,8 @@ impl PreferencesWindow {
             saved_picgo_server_url: picgo_server_url,
             auto_download_updates: preferences.auto_download_updates,
             saved_auto_download_updates: preferences.auto_download_updates,
+            auto_save: preferences.auto_save,
+            saved_auto_save: preferences.auto_save,
             file_associations: FileAssociationStatus::Checking,
             file_association_task: None,
             picgo_status: PicGoStatus::Checking,
@@ -1156,6 +1196,7 @@ impl PreferencesWindow {
             || self.image_paste_fallback != self.saved_image_paste_fallback
             || self.picgo_server_url != self.saved_picgo_server_url
             || self.auto_download_updates != self.saved_auto_download_updates
+            || self.auto_save != self.saved_auto_save
             || normalize_shortcut_config(&self.keybindings)
                 != normalize_shortcut_config(&self.saved_keybindings)
             || self.status_bar_enabled != self.saved_status_bar_enabled
@@ -1403,6 +1444,7 @@ impl PreferencesWindow {
             self.image_paste_fallback,
             &self.picgo_server_url,
             self.auto_download_updates,
+            self.auto_save,
             self.keybindings.clone(),
             &StatusBarPreferences {
                 enabled: self.status_bar_enabled,
@@ -1454,6 +1496,7 @@ impl PreferencesWindow {
         install_keybindings(cx, &preferences.keybindings);
         crate::app_menu::install_menus(cx);
         cx.update_global::<EditorSettings, _>(|settings, _cx| {
+            settings.auto_save = preferences.auto_save;
             settings.status_bar_settings.status_bar_enabled = preferences.status_bar.enabled;
             settings.status_bar_settings.status_bar_show_word_count =
                 preferences.status_bar.show_word_count;
@@ -1475,6 +1518,7 @@ impl PreferencesWindow {
         self.saved_image_paste_fallback = self.image_paste_fallback;
         self.saved_picgo_server_url = self.picgo_server_url.clone();
         self.saved_auto_download_updates = self.auto_download_updates;
+        self.saved_auto_save = self.auto_save;
         crate::updater::set_auto_download(cx, preferences.auto_download_updates);
         self.saved_keybindings = normalize_shortcut_config(&self.keybindings);
         self.saved_status_bar_enabled = self.status_bar_enabled;
@@ -2368,6 +2412,35 @@ impl PreferencesWindow {
                     .text_color(theme.colors.dialog_muted)
                     .child(strings.preferences_updates_auto_download_hint.clone()),
             )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(16.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .text_size(px(theme.typography.dialog_body_size))
+                            .text_color(theme.colors.dialog_body)
+                            .child(strings.preferences_auto_save.clone()),
+                    )
+                    .child(
+                        Switch::new("preferences-auto-save")
+                            .checked(self.auto_save)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.auto_save = !this.auto_save;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(theme.typography.dialog_body_size))
+                    .text_color(theme.colors.dialog_muted)
+                    .child(strings.preferences_auto_save_hint.clone()),
+            )
             .child({
                 let enabled = self.file_associations.can_associate();
                 div()
@@ -2926,6 +2999,19 @@ mod tests {
     }
 
     #[test]
+    fn auto_save_preferences_default_on_and_invalid_values_stay_boolean() {
+        for text in ["", "[editor]\nauto_save = 'yes'"] {
+            let value: toml::Value = toml::from_str(text).unwrap();
+            assert!(super::app_preferences_from_toml_value(&value, "en-US").auto_save);
+        }
+        let value: toml::Value = toml::from_str("[editor]\nauto_save = false").unwrap();
+        let preferences = super::app_preferences_from_toml_value(&value, "en-US");
+        assert!(!preferences.auto_save);
+        let text = toml::to_string(&super::PreferencesFile::from(&preferences)).unwrap();
+        assert!(text.contains("auto_save = false"));
+    }
+
+    #[test]
     fn updater_preferences_are_opt_in_and_invalid_values_remain_disabled() {
         for text in [
             "",
@@ -3083,6 +3169,7 @@ mod tests {
             image_paste_behavior: ImagePasteBehavior::CopyToAssetsFolder,
             image_paste_fallback: ImagePasteBehavior::CopyToAssetsFolder,
             picgo_server_url: DEFAULT_PICGO_SERVER_URL.into(),
+            auto_save: false,
             auto_download_updates: true,
             keybindings: BTreeMap::new(),
             status_bar: StatusBarPreferences::default(),
@@ -3104,6 +3191,7 @@ mod tests {
         assert!(text.contains("default_language_id = \"zh-CN\""));
         assert!(text.contains("default_theme_id = \"velotype-light\""));
         assert!(text.contains("show_table_headers = false"));
+        assert!(text.contains("auto_save = false"));
         assert!(text.contains("image_paste_behavior = \"copy_to_assets_folder\""));
         assert!(text.contains("[fonts]"));
         assert!(text.contains("body_stack = \"Segoe UI, sans-serif\""));
@@ -3177,6 +3265,7 @@ mod tests {
             image_paste_behavior: ImagePasteBehavior::None,
             image_paste_fallback: ImagePasteBehavior::None,
             picgo_server_url: DEFAULT_PICGO_SERVER_URL.into(),
+            auto_save: true,
             auto_download_updates: false,
             keybindings: BTreeMap::new(),
             status_bar: StatusBarPreferences::default(),
@@ -3192,6 +3281,7 @@ mod tests {
             ImagePasteBehavior::CopyToNamedAssetsFolder,
             DEFAULT_PICGO_SERVER_URL,
             true,
+            false,
             BTreeMap::from([("save_document".to_string(), vec!["ctrl-alt-s".to_string()])]),
             &StatusBarPreferences::default(),
             &FontPreferences::default(),
@@ -3201,6 +3291,7 @@ mod tests {
         assert_eq!(saved.default_language_id, "zh-CN");
         assert_eq!(saved.startup_open, StartupOpenPreference::LastOpenedFile);
         assert_eq!(saved.default_theme_id, "velotype-light");
+        assert!(!saved.auto_save);
         assert_eq!(
             saved.image_paste_behavior,
             ImagePasteBehavior::CopyToNamedAssetsFolder
@@ -3227,6 +3318,7 @@ mod tests {
             ImagePasteBehavior::None,
             ImagePasteBehavior::None,
             DEFAULT_PICGO_SERVER_URL,
+            true,
             true,
             BTreeMap::new(),
             &StatusBarPreferences::default(),

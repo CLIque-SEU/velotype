@@ -80,6 +80,9 @@ pub struct I18nStrings {
     /// Opt-in automatic download switch label and explanation.
     pub preferences_updates_auto_download: String,
     pub preferences_updates_auto_download_hint: String,
+    /// Auto save switch label and explanation.
+    pub preferences_auto_save: String,
+    pub preferences_auto_save_hint: String,
     /// System Markdown association controls and read-only status messages.
     pub preferences_file_associations: String,
     pub preferences_associate_formats: String,
@@ -522,6 +525,8 @@ struct I18nStringsDe {
     preferences_nav_settings: Option<String>,
     preferences_updates_auto_download: Option<String>,
     preferences_updates_auto_download_hint: Option<String>,
+    preferences_auto_save: Option<String>,
+    preferences_auto_save_hint: Option<String>,
     preferences_file_associations: Option<String>,
     preferences_associate_formats: Option<String>,
     preferences_file_associations_checking: Option<String>,
@@ -930,6 +935,8 @@ const I18N_STRING_KEYS: &[&str] = &[
     "preferences_nav_settings",
     "preferences_updates_auto_download",
     "preferences_updates_auto_download_hint",
+    "preferences_auto_save",
+    "preferences_auto_save_hint",
     "preferences_file_associations",
     "preferences_associate_formats",
     "preferences_file_associations_checking",
@@ -1217,6 +1224,12 @@ impl I18nStringsDe {
             preferences_updates_auto_download_hint: self
                 .preferences_updates_auto_download_hint
                 .unwrap_or(defaults.preferences_updates_auto_download_hint),
+            preferences_auto_save: self
+                .preferences_auto_save
+                .unwrap_or(defaults.preferences_auto_save),
+            preferences_auto_save_hint: self
+                .preferences_auto_save_hint
+                .unwrap_or(defaults.preferences_auto_save_hint),
             preferences_file_associations: self
                 .preferences_file_associations
                 .unwrap_or(defaults.preferences_file_associations),
@@ -1973,6 +1986,8 @@ impl I18nStrings {
         strings.preferences_file_associations_failed = "无法检查或更新文件关联：{error}".into();
         strings.preferences_updates_auto_download = "自动下载更新".into();
         strings.preferences_updates_auto_download_hint = "启动时自动检查并下载最新正式版".into();
+        strings.preferences_auto_save = "自动保存".into();
+        strings.preferences_auto_save_hint = "文档修改后自动写入当前文件".into();
         strings.image_paste_picgo_failed_title = "PicGo 上传失败".into();
         strings.image_paste_picgo_fallback_message = "已按上次的本地图片策略插入本批图片。".into();
         strings.image_paste_picgo_waiting = "等待图床链接返回...".into();
@@ -2048,6 +2063,8 @@ impl I18nStrings {
             preferences_file_associations_failed: "Could not check or update file associations: {error}".into(),
             preferences_updates_auto_download: "Automatically Download Updates".into(),
             preferences_updates_auto_download_hint: "Automatically check for and download the latest stable version on startup.".into(),
+            preferences_auto_save: "Auto Save".into(),
+            preferences_auto_save_hint: "Automatically write document changes to the current file.".into(),
             help_about_title: "About Velotype".into(),
             help_about_message: "Author: All project contributors".into(),
             help_about_github_label: "GitHub".into(),

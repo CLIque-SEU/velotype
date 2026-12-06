@@ -181,6 +181,16 @@ pub struct Editor {
     menu_submenu_bridge_hovered: bool,
     /// Delayed close task for the in-window menu bar.
     menu_close_task: Option<Task<()>>,
+    /// Debounced auto save task, replaced on each dirty transition.
+    auto_save_task: Option<Task<()>>,
+    /// Auto save request deferred until a render pass has a window.
+    pending_auto_save: bool,
+    /// Time of the most recent edit, used to re-arm auto save.
+    last_edit_at: Instant,
+    /// Bumped on every edit so finished background writes can detect staleness.
+    edit_epoch: u64,
+    /// Whether an auto save background write is still in flight.
+    auto_save_writing: bool,
     /// Whether the pointer is over the editor's scrollbar region.
     scrollbar_hovered: bool,
     /// Deadline until which the custom scrollbar remains visible.
@@ -408,6 +418,8 @@ impl Editor {
     const HISTORY_LIMIT: usize = 200;
     /// Maximum gap between compatible typing edits that can share one undo entry.
     const HISTORY_COALESCE_WINDOW: Duration = Duration::from_millis(1_000);
+    /// Idle delay after the first unsaved edit before auto save writes to disk.
+    const AUTO_SAVE_DELAY: Duration = Duration::from_millis(1_000);
     /// Maximum gap between select-all presses in the rendered selection-upgrade cycle.
     const RENDERED_SELECT_ALL_CYCLE_WINDOW: Duration = Duration::from_millis(750);
 
@@ -427,6 +439,7 @@ impl Editor {
         let mut document = DocumentTree::new(roots);
         document.rebuild_metadata_and_snapshot(cx);
         let pending_focus = document.first_root().map(|block| block.entity_id());
+        let last_edit_at = cx.background_executor().now();
 
         let mut editor = Self {
             document,
@@ -468,6 +481,11 @@ impl Editor {
             context_menu: None,
             table_insert_dialog: None,
             context_menu_submenu_close_task: None,
+            auto_save_task: None,
+            pending_auto_save: false,
+            last_edit_at,
+            edit_epoch: 0,
+            auto_save_writing: false,
             table_axis_preview: None,
             table_axis_selection: None,
             cross_block_selection: None,

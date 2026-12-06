@@ -721,6 +721,49 @@ async fn ctrl_s_saves_rendered_mode_edit_to_existing_file(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+async fn auto_save_writes_dirty_document_after_idle_delay(cx: &mut TestAppContext) {
+    init_editor_test_app(cx);
+
+    let path = temp_markdown_path("auto-save-idle");
+    fs::write(&path, "alpha").expect("write initial markdown");
+    let cleanup_path = path.clone();
+    cx.on_quit(move || {
+        let _ = fs::remove_file(&cleanup_path);
+    });
+
+    let (editor, cx) = cx.add_window_view({
+        let path = path.clone();
+        move |_window, cx| Editor::from_markdown(cx, "alpha".to_string(), Some(path))
+    });
+
+    cx.simulate_input("!");
+    redraw(cx);
+    let expected = editor.read_with(cx, |editor, cx| {
+        assert!(editor.document_dirty);
+        editor.document.markdown_text(cx)
+    });
+
+    cx.executor()
+        .advance_clock(Editor::AUTO_SAVE_DELAY - Duration::from_millis(1));
+    redraw(cx);
+    assert_eq!(
+        fs::read_to_string(&path).expect("read saved markdown"),
+        "alpha"
+    );
+
+    cx.executor().advance_clock(Duration::from_millis(1));
+    redraw(cx);
+    assert_eq!(
+        fs::read_to_string(&path).expect("read saved markdown"),
+        expected
+    );
+    editor.read_with(cx, |editor, _cx| {
+        assert!(!editor.document_dirty);
+        assert!(editor.auto_save_task.is_none());
+    });
+}
+
+#[gpui::test]
 async fn window_save_action_saves_current_editor_without_global_menu_route(
     cx: &mut TestAppContext,
 ) {

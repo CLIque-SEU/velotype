@@ -169,8 +169,23 @@ impl Editor {
         }
     }
 
-    /// Invalidates workspace caches after the current document path changes.
-    pub(super) fn sync_workspace_after_document_path_change(&mut self, cx: &mut Context<Self>) {
+    /// Refreshes workspace caches; same-path saves skip the directory rescan and
+    /// rebuild the outline only when serialized source actually changed.
+    pub(super) fn sync_workspace_after_document_path_change(
+        &mut self,
+        path_changed: bool,
+        saved_text: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        if !path_changed {
+            if self.workspace.is_open {
+                self.sync_workspace_outline(cx, saved_text);
+            }
+            return;
+        }
+        self.workspace.root = None;
+        self.workspace.file_tree = None;
+        self.workspace.file_error = None;
         self.workspace.outline_source = None;
         if self.workspace.is_open {
             self.sync_workspace_models(cx);
@@ -180,7 +195,7 @@ impl Editor {
     /// Refreshes both file and outline views from current editor state.
     fn sync_workspace_models(&mut self, cx: &mut Context<Self>) {
         self.sync_workspace_file_tree(cx);
-        self.sync_workspace_outline(cx);
+        self.sync_workspace_outline(cx, None);
     }
 
     /// Ensures a root node exists and starts its lazy background scan.
@@ -288,9 +303,12 @@ impl Editor {
         .detach();
     }
 
-    /// Rebuilds the heading outline only when serialized source changed.
-    fn sync_workspace_outline(&mut self, cx: &mut Context<Self>) {
-        let source = self.serialized_document_text(cx);
+    /// Rebuilds the heading outline only when serialized source changed, reusing
+    /// the save's text when the caller already serialized the document.
+    fn sync_workspace_outline(&mut self, cx: &mut Context<Self>, saved_text: Option<&str>) {
+        let source = saved_text
+            .map(str::to_string)
+            .unwrap_or_else(|| self.serialized_document_text(cx));
         if self.workspace.outline_source.as_deref() == Some(source.as_str()) {
             return;
         }
@@ -1287,19 +1305,19 @@ mod tests {
 
         editor.update(cx, |editor, cx| {
             editor.workspace.is_open = true;
-            editor.sync_workspace_after_document_path_change(cx);
+            editor.sync_workspace_after_document_path_change(true, None, cx);
             assert_eq!(editor.workspace.session_root, Some(root.clone()));
 
             // A document outside the root keeps the sticky root and clears
             // the selection instead of highlighting a foreign tree.
             editor.file_path = Some(PathBuf::from("/elsewhere/b.md"));
-            editor.sync_workspace_after_document_path_change(cx);
+            editor.sync_workspace_after_document_path_change(true, None, cx);
             assert_eq!(editor.workspace.session_root, Some(root.clone()));
             assert_eq!(editor.workspace.selected, None);
 
             // Unsaved documents leave the sticky root untouched.
             editor.file_path = None;
-            editor.sync_workspace_after_document_path_change(cx);
+            editor.sync_workspace_after_document_path_change(true, None, cx);
             assert_eq!(editor.workspace.session_root, Some(root.clone()));
         });
 
@@ -1322,7 +1340,7 @@ mod tests {
 
         editor.update(cx, |editor, cx| {
             editor.workspace.is_open = true;
-            editor.sync_workspace_after_document_path_change(cx);
+            editor.sync_workspace_after_document_path_change(true, None, cx);
             assert_eq!(editor.workspace.session_root, Some(vault.clone()));
 
             editor.set_session_root(elsewhere.clone(), cx);

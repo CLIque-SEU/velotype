@@ -385,10 +385,13 @@ impl Editor {
     /// Marks the document dirty and schedules window-title and edited-state
     /// refresh for the next render frame.
     pub(super) fn mark_dirty(&mut self, cx: &mut Context<Self>) {
+        self.edit_epoch += 1;
+        self.last_edit_at = cx.background_executor().now();
         if !self.document_dirty {
             self.document_dirty = true;
             self.pending_window_edited = true;
             self.pending_window_title_refresh = true;
+            self.schedule_auto_save(cx);
             cx.notify();
         }
     }
