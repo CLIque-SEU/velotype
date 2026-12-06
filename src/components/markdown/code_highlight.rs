@@ -79,6 +79,12 @@ pub(crate) enum CodeHighlightClass {
     Heading2,
     /// Level 3 and deeper heading content.
     Heading3,
+    /// Bold emphasis content.
+    StrongEmphasis,
+    /// Italic emphasis content.
+    Emphasis,
+    /// Strikethrough content.
+    Strikethrough,
     /// Function or callable identifier.
     Function,
     /// Constant identifier.
@@ -273,6 +279,7 @@ const HIGHLIGHT_NAMES: &[&str] = &[
     "markdown.h1",
     "markdown.h2",
     "markdown.h3",
+    "markdown.strikethrough",
 ];
 
 /// Lazily built tree-sitter highlighter registry.
@@ -502,10 +509,16 @@ fn build_markdown_config() -> Option<HighlightConfiguration> {
 
 /// Builds Markdown inline highlighting for block-injected content (emphasis, code spans, links).
 fn build_markdown_inline_config() -> Option<HighlightConfiguration> {
+    // The stock query does not capture GFM strikethrough; add it for source rendering.
+    const STRIKETHROUGH_QUERY: &str = "(strikethrough) @markdown.strikethrough\n";
     configure_highlights(
         tree_sitter_md::INLINE_LANGUAGE.into(),
         "markdown-inline",
-        tree_sitter_md::HIGHLIGHT_QUERY_INLINE,
+        &format!(
+            "{}\n{}",
+            tree_sitter_md::HIGHLIGHT_QUERY_INLINE,
+            STRIKETHROUGH_QUERY
+        ),
         "",
         "",
     )
@@ -828,6 +841,9 @@ fn class_for_highlight(highlight: Highlight) -> Option<CodeHighlightClass> {
         "markdown.h1" => CodeHighlightClass::Heading1,
         "markdown.h2" => CodeHighlightClass::Heading2,
         "markdown.h3" => CodeHighlightClass::Heading3,
+        "text.strong" => CodeHighlightClass::StrongEmphasis,
+        "text.emphasis" => CodeHighlightClass::Emphasis,
+        "markdown.strikethrough" => CodeHighlightClass::Strikethrough,
         "function" | "function.builtin" | "constructor" => CodeHighlightClass::Function,
         "constant" | "constant.builtin" => CodeHighlightClass::Constant,
         "variable" | "variable.builtin" | "variable.parameter" => CodeHighlightClass::Variable,
@@ -851,6 +867,9 @@ pub(crate) fn code_highlight_color(colors: &ThemeColors, class: CodeHighlightCla
         CodeHighlightClass::Heading1 => colors.text_h1,
         CodeHighlightClass::Heading2 => colors.text_h2,
         CodeHighlightClass::Heading3 => colors.text_h3,
+        CodeHighlightClass::StrongEmphasis => colors.text_default,
+        CodeHighlightClass::Emphasis => colors.text_default,
+        CodeHighlightClass::Strikethrough => colors.text_default,
         CodeHighlightClass::Function => colors.code_syntax_function,
         CodeHighlightClass::Constant => colors.code_syntax_constant,
         CodeHighlightClass::Variable => colors.code_syntax_variable,
@@ -886,6 +905,17 @@ mod tests {
             !has_h3_span,
             "a document without H3 content must not produce Heading3 spans"
         );
+
+        let source_with_marks = "*em* **strong** ~~struck~~";
+        let marked = highlight_markdown_source(source_with_marks);
+        let spans_over = |needle: &str, class: CodeHighlightClass| {
+            marked.spans.iter().any(|span| {
+                span.class == class && source_with_marks[span.range.clone()].contains(needle)
+            })
+        };
+        assert!(spans_over("em", CodeHighlightClass::Emphasis));
+        assert!(spans_over("strong", CodeHighlightClass::StrongEmphasis));
+        assert!(spans_over("struck", CodeHighlightClass::Strikethrough));
 
         let fence_start = source.find("```rust").expect("fence present");
         let has_punctuation_on_fence_marker = result.spans.iter().any(|span| {

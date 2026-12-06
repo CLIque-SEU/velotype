@@ -258,6 +258,7 @@ fn build_markdown_source_text_runs(
 
         let mut font = base_run.font.clone();
         let mut run_color = base_run.color;
+        let mut is_struck = false;
         match active_class {
             // Heading content: bold in the H2 heading colour — size cannot
             // change per run, so weight carries the structure.
@@ -294,6 +295,17 @@ fn build_markdown_source_text_runs(
             Some(CodeHighlightClass::Punctuation) => {
                 run_color = colors.text_link;
             }
+            Some(CodeHighlightClass::StrongEmphasis) => {
+                if font.weight < FontWeight::BOLD {
+                    font.weight = FontWeight::BOLD;
+                }
+            }
+            Some(CodeHighlightClass::Emphasis) => {
+                font.style = FontStyle::Italic;
+            }
+            Some(CodeHighlightClass::Strikethrough) => {
+                is_struck = true;
+            }
             _ => {}
         }
 
@@ -309,7 +321,10 @@ fn build_markdown_source_text_runs(
             color: run_color,
             background_color: base_run.background_color,
             underline,
-            strikethrough: None,
+            strikethrough: is_struck.then_some(StrikethroughStyle {
+                color: Some(run_color),
+                thickness: underline_thickness,
+            }),
         });
     }
 
