@@ -186,6 +186,8 @@ pub struct Editor {
     auto_save_task: Option<Task<()>>,
     /// Auto save request deferred until a render pass has a window.
     pending_auto_save: bool,
+    /// Debounced reload pass for external changes to the open document.
+    external_reload_task: Option<Task<()>>,
     /// Time of the most recent edit, used to re-arm auto save.
     last_edit_at: Instant,
     /// Bumped on every edit so finished background writes can detect staleness.
@@ -421,6 +423,8 @@ impl Editor {
     const HISTORY_COALESCE_WINDOW: Duration = Duration::from_millis(1_000);
     /// Idle delay after the first unsaved edit before auto save writes to disk.
     const AUTO_SAVE_DELAY: Duration = Duration::from_millis(1_000);
+    /// Quiet window that coalesces bursts of external file-change events.
+    const EXTERNAL_RELOAD_DEBOUNCE: Duration = Duration::from_millis(250);
     /// Maximum gap between select-all presses in the rendered selection-upgrade cycle.
     const RENDERED_SELECT_ALL_CYCLE_WINDOW: Duration = Duration::from_millis(750);
 
@@ -484,6 +488,7 @@ impl Editor {
             context_menu_submenu_close_task: None,
             auto_save_task: None,
             pending_auto_save: false,
+            external_reload_task: None,
             last_edit_at,
             edit_epoch: 0,
             auto_save_writing: false,

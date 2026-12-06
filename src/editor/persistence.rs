@@ -4,11 +4,12 @@
 //! Markdown. Source mode writes the raw source buffer directly so literal
 //! delimiters are preserved.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use gpui::*;
 
-use super::Editor;
+use super::{CrossBlockSelection, Editor};
 use crate::i18n::I18nManager;
 
 /// Counts the longest consecutive run of a marker character, or zero if absent.
@@ -200,6 +201,104 @@ impl Editor {
             });
         })
         .detach();
+    }
+
+    /// Debounces watcher events for the open document into one reload pass.
+    pub(crate) fn on_open_file_changed(&mut self, cx: &mut Context<Self>) {
+        if self.document_dirty || self.external_reload_task.is_some() {
+            return; // Unsaved edits win; a reload pass is already pending otherwise.
+        }
+        self.external_reload_task = Some(cx.spawn(
+            async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+                cx.background_executor()
+                    .timer(Self::EXTERNAL_RELOAD_DEBOUNCE)
+                    .await;
+                let _ = this.update(cx, |editor, cx| {
+                    editor.external_reload_task = None;
+                    editor.reload_from_external_change(cx);
+                });
+            },
+        ));
+    }
+
+    /// Reloads the document from disk when its content differs, splicing the
+    /// changed middle region through the cross-block edit pipeline so undo,
+    /// auto save, and rendering see a single transaction.
+    fn reload_from_external_change(&mut self, cx: &mut Context<Self>) {
+        if self.document_dirty {
+            return;
+        }
+        let Some(path) = self.file_path.clone() else {
+            return;
+        };
+        let Ok(new_text) = fs::read_to_string(&path) else {
+            return; // Deleted externally: keep the in-memory document.
+        };
+        let old_text = self.current_document_source(cx);
+        if old_text == new_text {
+            return; // Our own save echoed back through the watcher.
+        }
+
+        // Trim the shared prefix and suffix; only the middle region differs.
+        let shared_prefix = old_text
+            .as_bytes()
+            .iter()
+            .zip(new_text.as_bytes())
+            .take_while(|(old, new)| old == new)
+            .count();
+        let mut prefix = shared_prefix.min(old_text.len()).min(new_text.len());
+        while prefix > 0 && !old_text.is_char_boundary(prefix) {
+            prefix -= 1;
+        }
+        let old_rest = &old_text[prefix..];
+        let new_rest = &new_text[prefix..];
+        let mut suffix = 0usize;
+        while suffix < old_rest.len()
+            && suffix < new_rest.len()
+            && old_rest.as_bytes()[old_rest.len() - 1 - suffix]
+                == new_rest.as_bytes()[new_rest.len() - 1 - suffix]
+        {
+            suffix += 1;
+        }
+        while suffix > 0
+            && (!old_text.is_char_boundary(old_text.len() - suffix)
+                || !new_text.is_char_boundary(new_text.len() - suffix))
+        {
+            suffix -= 1;
+        }
+        let old_range = prefix..(old_text.len() - suffix);
+        let middle = new_text[prefix..new_text.len() - suffix].to_string();
+
+        let mappings = self.build_source_target_mappings(cx);
+        let start_endpoint = self.endpoint_for_source_offset(old_range.start, &mappings, cx);
+        let end_endpoint = self.endpoint_for_source_offset(old_range.end, &mappings, cx);
+        let (Some(start_endpoint), Some(end_endpoint)) = (start_endpoint, end_endpoint) else {
+            return;
+        };
+        self.cross_block_selection = Some(CrossBlockSelection {
+            anchor: start_endpoint,
+            focus: end_endpoint,
+        });
+        self.replace_cross_block_selection_with_text(
+            &middle,
+            None,
+            false,
+            crate::components::UndoCaptureKind::NonCoalescible,
+            cx,
+        );
+        self.sync_workspace_models(cx);
+
+        // When the spliced source equals the file content the document is
+        // effectively saved: clear the dirty state and cancel the queued
+        // auto save instead of writing identical bytes back.
+        let serialized = self.current_document_source(cx);
+        if serialized == new_text {
+            self.document_dirty = false;
+            self.pending_window_edited = false;
+            self.pending_window_title_refresh = true;
+            self.auto_save_task = None;
+            cx.notify();
+        }
     }
 
     /// Captures document text before prompting, then writes it to the chosen path.
