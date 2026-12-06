@@ -430,7 +430,7 @@ impl Editor {
                     for child in &node.children {
                         if child.unscanned
                             && matches!(child.kind, WorkspaceTreeKind::Directory(_))
-                            && self.workspace.expanded.contains(&child.id)
+                            && (is_root_scan || self.workspace.expanded.contains(&child.id))
                         {
                             resume_paths.push(match &child.kind {
                                 WorkspaceTreeKind::Directory(path) => path.clone(),
@@ -802,9 +802,10 @@ impl Editor {
         let c = &theme.colors;
         let t = &theme.typography;
         let is_expanded = self.workspace.expanded.contains(&node.id);
-        // Directories stay expandable even before their children are scanned.
-        let has_children =
-            matches!(node.kind, WorkspaceTreeKind::Directory(_)) || !node.children.is_empty();
+        // Unscanned directories keep their arrow (children unknown); a scanned
+        // directory only keeps it when the scan found visible content.
+        let has_children = (matches!(node.kind, WorkspaceTreeKind::Directory(_)) && node.unscanned)
+            || !node.children.is_empty();
         let selected = match (&self.workspace.selected, &node.kind) {
             (Some(WorkspaceSelection::File(selected)), WorkspaceTreeKind::MarkdownFile(path)) => {
                 selected == path
