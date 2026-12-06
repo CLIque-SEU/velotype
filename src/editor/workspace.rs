@@ -97,6 +97,8 @@ pub(super) struct WorkspaceState {
     file_tree: Option<WorkspaceTreeNode>,
     /// File scan failure shown in the panel.
     file_error: Option<String>,
+    /// Whether the workspace root scanned clean but held no Markdown files.
+    file_scan_empty: bool,
     /// Headings parsed from the current source.
     outline_tree: Vec<WorkspaceTreeNode>,
     /// Source text corresponding to `outline_tree`.
@@ -210,7 +212,9 @@ impl Editor {
                 .and_then(|path| path.parent().map(Path::to_path_buf));
         }
         let next_root = self.workspace.session_root.clone();
-        if self.workspace.root == next_root && self.workspace.file_tree.is_some() {
+        if self.workspace.root == next_root
+            && (self.workspace.file_tree.is_some() || self.workspace.file_scan_empty)
+        {
             self.workspace.selected = self
                 .file_path
                 .as_ref()
@@ -226,6 +230,7 @@ impl Editor {
         self.workspace.root = next_root.clone();
         self.workspace.file_tree = None;
         self.workspace.file_error = None;
+        self.workspace.file_scan_empty = false;
         self.workspace.pending_scans.clear();
 
         let Some(root) = next_root else {
@@ -240,15 +245,9 @@ impl Editor {
             return;
         }
 
-        self.workspace.file_tree = Some(WorkspaceTreeNode {
-            id: file_node_id(&root),
-            label: file_label(&root),
-            kind: WorkspaceTreeKind::Directory(root.clone()),
-            children: Vec::new(),
-            unscanned: true,
-            scan_error: None,
-        });
-        self.workspace.expanded.insert(file_node_id(&root));
+        // No placeholder row: the root node is materialized by apply_dir_scan
+        // once the background scan lands, so an empty directory keeps the
+        // empty state instead of flashing a row that collapses again.
         self.workspace.selected = self
             .file_path
             .as_ref()
@@ -294,9 +293,13 @@ impl Editor {
             while let Some(dir) = receiver.next().await {
                 let _ = this.update(cx, |editor, cx| {
                     let node_id = file_node_id(&dir);
-                    if find_workspace_node_mut(editor.workspace.file_tree.as_mut(), &node_id)
-                        .is_some()
-                    {
+                    let is_root = editor.workspace.root.as_deref() == Some(dir.as_path());
+                    let node_present =
+                        find_workspace_node_mut(editor.workspace.file_tree.as_mut(), &node_id)
+                            .is_some();
+                    // An empty root keeps file_tree empty until content lands;
+                    // still rescan it so externally added files appear.
+                    if node_present || (is_root && editor.workspace.file_scan_empty) {
                         editor.request_dir_scan(dir, cx);
                     }
                 });
@@ -386,6 +389,26 @@ impl Editor {
         let mut resume_paths = Vec::new();
         {
             let node_id = file_node_id(&path);
+            let is_root_scan = self.workspace.root.as_deref() == Some(path.as_path());
+            if is_root_scan && self.workspace.file_tree.is_none() && scan.read_error.is_none() {
+                if scan.children.is_empty() {
+                    // No Markdown files here: keep the empty state instead of
+                    // flashing a placeholder directory row.
+                    self.workspace.file_scan_empty = true;
+                    cx.notify();
+                    return;
+                }
+                self.workspace.file_tree = Some(WorkspaceTreeNode {
+                    id: node_id.clone(),
+                    label: file_label(&path),
+                    kind: WorkspaceTreeKind::Directory(path.clone()),
+                    children: Vec::new(),
+                    unscanned: true,
+                    scan_error: None,
+                });
+                self.workspace.expanded.insert(node_id.clone());
+                self.workspace.file_scan_empty = false;
+            }
             let Some(node) = find_workspace_node_mut(self.workspace.file_tree.as_mut(), &node_id)
             else {
                 return;
@@ -629,6 +652,10 @@ impl Editor {
                 error,
                 theme,
             );
+        }
+
+        if self.workspace.file_scan_empty {
+            return self.render_workspace_empty_state("", &strings.workspace_empty_files, theme);
         }
 
         let Some(root) = self.workspace.file_tree.as_ref() else {
@@ -1174,12 +1201,11 @@ fn is_closing_fence(trimmed: &str, marker: char, len: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        WorkspaceSelection, WorkspaceState, WorkspaceTreeKind, affected_directories,
-        build_outline_tree, prune_outline_state, scan_dir_level_with_cap, source_line_start,
+        WorkspaceSelection, WorkspaceState, WorkspaceTreeKind, build_outline_tree,
+        prune_outline_state, scan_dir_level_with_cap, source_line_start,
         workspace_panel_width_for_viewport,
     };
     use std::fs;
-    use std::path::PathBuf;
 
     use crate::components::{BlockKind, Editor};
     use gpui::{AppContext, TestAppContext};
