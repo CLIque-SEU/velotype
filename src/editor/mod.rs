@@ -30,6 +30,7 @@ mod events;
 mod export;
 mod file_drop;
 mod history;
+mod image_viewer;
 mod persistence;
 pub(crate) mod picgo;
 mod render;

@@ -7228,6 +7228,7 @@ dependencies = [
  "futures",
  "gpui-pre",
  "gpui-pre-platform",
+ "image",
  "mermaid-rs-renderer",
  "notify",
  "pulldown-cmark",

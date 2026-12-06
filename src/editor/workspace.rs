@@ -50,6 +50,8 @@ pub(super) enum WorkspaceTreeKind {
     Directory(PathBuf),
     /// An openable Markdown file.
     MarkdownFile(PathBuf),
+    /// An openable image file.
+    ImageFile(PathBuf),
     /// A heading at a zero-based source line and ATX level.
     Heading { line: usize, level: u8 },
 }
@@ -492,6 +494,17 @@ impl Editor {
         self.request_dropped_markdown_replace(path, window, cx);
     }
 
+    /// Selects an image file and opens it in its own viewer window.
+    fn open_workspace_image(
+        &mut self,
+        path: PathBuf,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.workspace.selected = Some(WorkspaceSelection::File(path.clone()));
+        crate::editor::image_viewer::ImageView::open_window(cx, &path);
+    }
+
     /// Renders the active workspace tab when the drawer is open.
     pub(super) fn render_workspace_panel(
         &mut self,
@@ -779,6 +792,7 @@ impl Editor {
             WorkspaceTreeKind::MarkdownFile(_) => {
                 Some((MARKDOWN_ICON, Hsla::from(rgba(0x2563ebff))))
             }
+            WorkspaceTreeKind::ImageFile(_) => None,
             WorkspaceTreeKind::Heading { .. } => None,
         };
 
@@ -856,6 +870,9 @@ impl Editor {
                     WorkspaceTreeKind::MarkdownFile(path) => {
                         editor.open_workspace_file(path, window, cx);
                     }
+                    WorkspaceTreeKind::ImageFile(path) => {
+                        editor.open_workspace_image(path, window, cx);
+                    }
                     WorkspaceTreeKind::Heading { line, .. } => {
                         editor.select_outline_node(node_id, line, cx);
                     }
@@ -928,6 +945,17 @@ fn scan_dir_level_with_cap(path: &Path, cap: usize) -> DirectoryScan {
                         id: file_node_id(&entry_path),
                         label,
                         kind: WorkspaceTreeKind::MarkdownFile(entry_path),
+                        children: Vec::new(),
+                        unscanned: false,
+                        scan_error: None,
+                    });
+                } else if file_type.is_file()
+                    && crate::editor::image_viewer::is_image_file(&entry_path)
+                {
+                    children.push(WorkspaceTreeNode {
+                        id: file_node_id(&entry_path),
+                        label,
+                        kind: WorkspaceTreeKind::ImageFile(entry_path),
                         children: Vec::new(),
                         unscanned: false,
                         scan_error: None,
