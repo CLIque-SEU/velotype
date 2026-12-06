@@ -73,6 +73,12 @@ pub(crate) enum CodeHighlightClass {
     Number,
     /// Type name.
     Type,
+    /// Level 1 heading content.
+    Heading1,
+    /// Level 2 heading content.
+    Heading2,
+    /// Level 3 and deeper heading content.
+    Heading3,
     /// Function or callable identifier.
     Function,
     /// Constant identifier.
@@ -264,6 +270,9 @@ const HIGHLIGHT_NAMES: &[&str] = &[
     "variable",
     "variable.builtin",
     "variable.parameter",
+    "markdown.h1",
+    "markdown.h2",
+    "markdown.h3",
 ];
 
 /// Lazily built tree-sitter highlighter registry.
@@ -473,10 +482,19 @@ fn build_json_config() -> Option<HighlightConfiguration> {
 
 /// Builds Markdown block highlighting with bundled block injection queries.
 fn build_markdown_config() -> Option<HighlightConfiguration> {
+    // Per-level ATX captures let source-mode rendering theme H1/H2/H3 separately.
+    const LEVEL_QUERY: &str = concat!(
+        "(atx_heading (atx_h1_marker) heading_content: (inline) @markdown.h1)\n",
+        "(atx_heading (atx_h2_marker) heading_content: (inline) @markdown.h2)\n",
+        "(atx_heading (atx_h3_marker) heading_content: (inline) @markdown.h3)\n",
+        "(atx_heading (atx_h4_marker) heading_content: (inline) @markdown.h3)\n",
+        "(atx_heading (atx_h5_marker) heading_content: (inline) @markdown.h3)\n",
+        "(atx_heading (atx_h6_marker) heading_content: (inline) @markdown.h3)\n",
+    );
     configure_highlights(
         tree_sitter_md::LANGUAGE.into(),
         "markdown",
-        tree_sitter_md::HIGHLIGHT_QUERY_BLOCK,
+        &format!("{}\n{}", tree_sitter_md::HIGHLIGHT_QUERY_BLOCK, LEVEL_QUERY),
         tree_sitter_md::INJECTION_QUERY_BLOCK,
         "",
     )
@@ -807,6 +825,9 @@ fn class_for_highlight(highlight: Highlight) -> Option<CodeHighlightClass> {
         | "text.uri" | "text.reference" => CodeHighlightClass::String,
         "number" => CodeHighlightClass::Number,
         "type" | "type.builtin" | "module" | "text.title" => CodeHighlightClass::Type,
+        "markdown.h1" => CodeHighlightClass::Heading1,
+        "markdown.h2" => CodeHighlightClass::Heading2,
+        "markdown.h3" => CodeHighlightClass::Heading3,
         "function" | "function.builtin" | "constructor" => CodeHighlightClass::Function,
         "constant" | "constant.builtin" => CodeHighlightClass::Constant,
         "variable" | "variable.builtin" | "variable.parameter" => CodeHighlightClass::Variable,
@@ -827,6 +848,9 @@ pub(crate) fn code_highlight_color(colors: &ThemeColors, class: CodeHighlightCla
         CodeHighlightClass::String => colors.code_syntax_string,
         CodeHighlightClass::Number => colors.code_syntax_number,
         CodeHighlightClass::Type => colors.code_syntax_type,
+        CodeHighlightClass::Heading1 => colors.text_h1,
+        CodeHighlightClass::Heading2 => colors.text_h2,
+        CodeHighlightClass::Heading3 => colors.text_h3,
         CodeHighlightClass::Function => colors.code_syntax_function,
         CodeHighlightClass::Constant => colors.code_syntax_constant,
         CodeHighlightClass::Variable => colors.code_syntax_variable,
@@ -848,12 +872,19 @@ mod tests {
         let source = "# Title\n\n```rust\nfn x() {}\n```\n\nSome `code` span.";
         let result = highlight_markdown_source(source);
 
-        let has_type_span_over_heading = result.spans.iter().any(|span| {
-            span.class == CodeHighlightClass::Type && source[span.range.clone()].contains("Title")
+        // ATX heading text maps per level (Heading1/2/3); setext and other
+        // title-shaped text still falls back to the uniform Type span.
+        let has_h1_span = result.spans.iter().any(|span| {
+            span.class == CodeHighlightClass::Heading1
+                && source[span.range.clone()].contains("Title")
         });
+        let has_h3_span = result.spans.iter().any(|span| {
+            span.class == CodeHighlightClass::Heading3 && source[span.range.clone()].contains("x")
+        });
+        assert!(has_h1_span, "H1 content should map to a Heading1 span");
         assert!(
-            has_type_span_over_heading,
-            "heading text should map to a Type span"
+            !has_h3_span,
+            "a document without H3 content must not produce Heading3 spans"
         );
 
         let fence_start = source.find("```rust").expect("fence present");

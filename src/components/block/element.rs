@@ -259,12 +259,32 @@ fn build_markdown_source_text_runs(
         let mut font = base_run.font.clone();
         let mut run_color = base_run.color;
         match active_class {
-            // Heading content: bold in the H2 heading colour carries structure.
+            // Heading content: bold in the H2 heading colour — size cannot
+            // change per run, so weight carries the structure.
             Some(CodeHighlightClass::Type) => {
                 if font.weight < FontWeight::BOLD {
                     font.weight = FontWeight::BOLD;
                 }
                 run_color = colors.text_h2;
+            }
+            // ATX headings map per level to the themed heading colours.
+            Some(CodeHighlightClass::Heading1) => {
+                if font.weight < FontWeight::BOLD {
+                    font.weight = FontWeight::BOLD;
+                }
+                run_color = colors.text_h1;
+            }
+            Some(CodeHighlightClass::Heading2) => {
+                if font.weight < FontWeight::BOLD {
+                    font.weight = FontWeight::BOLD;
+                }
+                run_color = colors.text_h2;
+            }
+            Some(CodeHighlightClass::Heading3) => {
+                if font.weight < FontWeight::BOLD {
+                    font.weight = FontWeight::BOLD;
+                }
+                run_color = colors.text_h3;
             }
             // Fenced content and code spans.
             Some(CodeHighlightClass::String) => {
