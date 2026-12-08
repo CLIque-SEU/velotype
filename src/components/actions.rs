@@ -249,6 +249,8 @@ pub(crate) enum ShortcutCommand {
     ToggleViewMode,
     /// Toggle workspace visibility.
     ToggleWorkspace,
+    /// Open a folder as the workspace root.
+    OpenWorkspaceFolder,
     /// Zoom into the Mermaid preview under the pointer.
     MermaidZoomIn,
     /// Zoom out of the Mermaid preview under the pointer.
@@ -680,6 +682,13 @@ const SHORTCUT_DEFINITIONS: &[ShortcutDefinition] = &[
         context: None,
     },
     ShortcutDefinition {
+        command: ShortcutCommand::OpenWorkspaceFolder,
+        id: "open_workspace_folder",
+        category: ShortcutCategory::Navigation,
+        default_keys: &["cmd-shift-o", "ctrl-shift-o"],
+        context: None,
+    },
+    ShortcutDefinition {
         command: ShortcutCommand::MermaidZoomIn,
         id: "mermaid_zoom_in",
         category: ShortcutCategory::Navigation,
@@ -920,6 +929,7 @@ fn key_binding_for(
         ShortcutCommand::DismissTransientUi => KeyBinding::new(key, DismissTransientUi, context),
         ShortcutCommand::ToggleViewMode => KeyBinding::new(key, ToggleViewMode, context),
         ShortcutCommand::ToggleWorkspace => KeyBinding::new(key, ToggleWorkspace, context),
+        ShortcutCommand::OpenWorkspaceFolder => KeyBinding::new(key, OpenWorkspaceFolder, context),
         ShortcutCommand::MermaidZoomIn => KeyBinding::new(key, MermaidZoomIn, context),
         ShortcutCommand::MermaidZoomOut => KeyBinding::new(key, MermaidZoomOut, context),
     }
@@ -989,6 +999,14 @@ mod tests {
         assert_eq!(
             resolved_shortcut_keys(&BTreeMap::new(), ShortcutCommand::ToggleWorkspace),
             vec!["ctrl-w".to_string()]
+        );
+    }
+
+    #[test]
+    fn open_workspace_folder_has_default_shortcuts() {
+        assert_eq!(
+            resolved_shortcut_keys(&BTreeMap::new(), ShortcutCommand::OpenWorkspaceFolder),
+            vec!["cmd-shift-o".to_string(), "ctrl-shift-o".to_string()]
         );
     }
 

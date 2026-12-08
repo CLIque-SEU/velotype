@@ -366,6 +366,8 @@ pub struct I18nStrings {
     pub preferences_shortcut_toggle_view_mode: String,
     /// Command label for toggling the workspace drawer.
     pub preferences_shortcut_toggle_workspace: String,
+    /// Command label for opening a folder as the workspace root.
+    pub preferences_shortcut_open_workspace_folder: String,
     /// Command label for zooming into the hovered Mermaid preview.
     pub preferences_shortcut_mermaid_zoom_in: String,
     /// Command label for zooming out of the hovered Mermaid preview.
@@ -802,6 +804,7 @@ struct I18nStringsDe {
     preferences_shortcut_toggle_view_mode: Option<String>,
     /// Optional workspace toggle command label.
     preferences_shortcut_toggle_workspace: Option<String>,
+    preferences_shortcut_open_workspace_folder: Option<String>,
     /// Optional Mermaid zoom-in command label.
     preferences_shortcut_mermaid_zoom_in: Option<String>,
     /// Optional Mermaid zoom-out command label.
@@ -1082,6 +1085,7 @@ const I18N_STRING_KEYS: &[&str] = &[
     "preferences_shortcut_dismiss_transient_ui",
     "preferences_shortcut_toggle_view_mode",
     "preferences_shortcut_toggle_workspace",
+    "preferences_shortcut_open_workspace_folder",
     "preferences_shortcut_mermaid_zoom_in",
     "preferences_shortcut_mermaid_zoom_out",
     "mermaid_zoom_hint_template",
@@ -1621,6 +1625,9 @@ impl I18nStringsDe {
             preferences_shortcut_toggle_workspace: self
                 .preferences_shortcut_toggle_workspace
                 .unwrap_or(defaults.preferences_shortcut_toggle_workspace),
+            preferences_shortcut_open_workspace_folder: self
+                .preferences_shortcut_open_workspace_folder
+                .unwrap_or(defaults.preferences_shortcut_open_workspace_folder),
             preferences_shortcut_mermaid_zoom_in: self
                 .preferences_shortcut_mermaid_zoom_in
                 .unwrap_or(defaults.preferences_shortcut_mermaid_zoom_in),
@@ -1923,6 +1930,7 @@ impl I18nStrings {
             preferences_shortcut_dismiss_transient_ui: "关闭临时界面".into(),
             preferences_shortcut_toggle_view_mode: "切换视图模式".into(),
             preferences_shortcut_toggle_workspace: "切换工作区".into(),
+            preferences_shortcut_open_workspace_folder: "打开文件夹".into(),
             preferences_shortcut_mermaid_zoom_in: "放大 Mermaid 图".into(),
             preferences_shortcut_mermaid_zoom_out: "缩小 Mermaid 图".into(),
             mermaid_zoom_hint_template: "按住 {modifier} 并滚动以缩放".into(),
@@ -2210,6 +2218,7 @@ impl I18nStrings {
             preferences_shortcut_dismiss_transient_ui: "Dismiss Temporary UI".into(),
             preferences_shortcut_toggle_view_mode: "Toggle View Mode".into(),
             preferences_shortcut_toggle_workspace: "Toggle Workspace".into(),
+            preferences_shortcut_open_workspace_folder: "Open Folder…".into(),
             preferences_shortcut_mermaid_zoom_in: "Zoom In Mermaid Diagram".into(),
             preferences_shortcut_mermaid_zoom_out: "Zoom Out Mermaid Diagram".into(),
             mermaid_zoom_hint_template: "Hold {modifier} and scroll to zoom".into(),

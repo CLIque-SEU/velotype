@@ -2051,6 +2051,9 @@ impl PreferencesWindow {
             ShortcutCommand::ToggleWorkspace => {
                 strings.preferences_shortcut_toggle_workspace.clone()
             }
+            ShortcutCommand::OpenWorkspaceFolder => {
+                strings.preferences_shortcut_open_workspace_folder.clone()
+            }
             ShortcutCommand::MermaidZoomIn => strings.preferences_shortcut_mermaid_zoom_in.clone(),
             ShortcutCommand::MermaidZoomOut => {
                 strings.preferences_shortcut_mermaid_zoom_out.clone()
